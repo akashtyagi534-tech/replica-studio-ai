@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
@@ -146,8 +145,8 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     } catch (_) {
       // Headless widget tests may not mount full platform channels.
     }
-    await _refreshHealthAndConfig();
     _loadInstalledAppsQuickStrip();
+    await _refreshHealthAndConfig();
   }
 
   Future<void> _loadInstalledAppsQuickStrip() async {

@@ -8,7 +8,8 @@ void main() {
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const ReplicaStudioProApp());
-    await tester.pumpAndSettle(const Duration(milliseconds: 150));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.text('Replica Studio AI Pro'), findsOneWidget);
     expect(find.textContaining('💰 Wallet: ₹500'), findsOneWidget);
