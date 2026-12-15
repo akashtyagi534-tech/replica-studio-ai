@@ -30,7 +30,8 @@ void main() {
     expect(find.text('• 1 of 2'), findsOneWidget);
     expect(find.text('Continue Setup (1 of 2)'), findsOneWidget);
     expect(find.textContaining('Quick Setup: Paste GitHub Token / Gemini Key'), findsOneWidget);
-    expect(find.text('Working'), findsOneWidget);
+    expect(find.text('Ready'), findsOneWidget);
+    expect(find.textContaining('tool calls'), findsOneWidget);
     expect(find.text('ForgePilot AI Agent Workspace'), findsOneWidget);
 
     // Interactive wizard step 1 -> step 2 transition

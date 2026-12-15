@@ -236,7 +236,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
 
   Widget _buildWorkingTelemetryBar(int toolCount) {
     final activeStage = widget.completedStages.clamp(0, widget.totalStages);
-    final statusWord = widget.isRunning ? 'Working' : 'Completed';
+    final statusWord = widget.isRunning ? 'Working' : (toolCount > 0 ? 'Completed' : 'Ready');
     final phaseText = widget.isRunning
         ? (widget.activeStatusLabel.isNotEmpty
             ? widget.activeStatusLabel
