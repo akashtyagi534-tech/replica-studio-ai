@@ -1780,6 +1780,35 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     );
   }
 
+  Widget _buildOtaBanner() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+      child: GlassCard(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        borderColor: (_remoteConfig.killSwitch ? StudioColors.danger : StudioColors.cyan).withOpacity(0.5),
+        child: Row(
+          children: [
+            Icon(
+              _remoteConfig.killSwitch ? Icons.warning_amber_rounded : Icons.campaign_rounded,
+              size: 16,
+              color: _remoteConfig.killSwitch ? StudioColors.danger : StudioColors.cyan,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _remoteConfig.otaBannerText,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: _remoteConfig.killSwitch ? StudioColors.danger : StudioColors.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildCompactTargetConfigBar() {
     return GlassCard(
       padding: const EdgeInsets.all(10),
