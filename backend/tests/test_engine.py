@@ -1,0 +1,245 @@
+"""Core engine tests runnable on Python stdlib + httpx/pydantic without FastAPI."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+from database import StudioDatabase  # noqa: E402
+from github_pusher import prepare_files_with_ci, push_project_to_github  # noqa: E402
+from pro_tools import brand_sweep, contrast_audit, listing_lint, parity_audit  # noqa: E402
+from skills_engine import (  # noqa: E402
+    execute_stage,
+    extract_html_snapshot,
+    get_ota_skills_manifest,
+)
+
+
+class CoreEngineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False)
+        self.tmp.close()
+        self.db = StudioDatabase(db_path=self.tmp.name)
+
+    def tearDown(self) -> None:
+        if os.path.exists(self.tmp.name):
+            os.remove(self.tmp.name)
+
+    def test_ota_manifest_has_all_11_skills(self) -> None:
+        manifest = get_ota_skills_manifest()
+        self.assertEqual(manifest["skill_count"], 11)
+        keys = [s["key"] for s in manifest["skills"]]
+        self.assertEqual(
+            keys,
+            [
+                "recon",
+                "architect",
+                "design",
+                "build",
+                "backend",
+                "test",
+                "diff",
+                "entrepreneur",
+                "brand",
+                "launch",
+                "deploy",
+            ],
+        )
+
+    def test_dom_and_api_extractor(self) -> None:
+        html = """
+        <!doctype html>
+        <html>
+          <head>
+            <title>Calendly - Easy Scheduling</title>
+            <meta name="description" content="Schedule meetings effortlessly." />
+            <meta name="theme-color" content="#006bff" />
+            <style>body { color: #0f172a; font-family: Inter, sans-serif; }</style>
+          </head>
+          <body>
+            <header><nav><a href="/pricing">Pricing</a><a href="/features">Features</a></nav></header>
+            <h1>Scheduling ahead</h1>
+            <form action="/api/v1/signup" method="post">
+              <input name="email" type="email" placeholder="Enter email" />
+              <button type="submit">Get Started</button>
+            </form>
+            <script>fetch('/api/v1/availability').then(r => r.json());</script>
+          </body>
+        </html>
+        """
+        snap = extract_html_snapshot(html, "https://calendly.com")
+        self.assertEqual(snap["domain"], "calendly.com")
+        self.assertIn("#006bff", snap["color_tokens"])
+        self.assertEqual(len(snap["forms"]), 1)
+        self.assertIn("/api/v1/availability", snap["public_api_endpoints"])
+
+    def test_end_to_end_11_stages_and_pro_audits(self) -> None:
+        pid = "proj_test_01"
+        self.db.upsert_project(
+            project_id=pid,
+            name="Calendly",
+            repo_name="slotcraft-pro",
+            target_url="https://calendly.com",
+            app_idea="Scheduling links with SMS reminders and flat pricing",
+            platform="web_fullstack",
+            recon_data={
+                "target_name": "Calendly",
+                "dom_snapshot": {
+                    "domain": "calendly.com",
+                    "color_tokens": ["#006bff", "#0ae8f0"],
+                    "navigation": [{"text": "Pricing", "href": "/pricing"}],
+                },
+            },
+        )
+
+        async def _run_all() -> None:
+            for stage_num in range(1, 12):
+                res = await execute_stage(self.db, pid, stage_num)
+                self.assertEqual(res["stage_number"], stage_num)
+
+        asyncio.run(_run_all())
+        proj = self.db.get_project(pid)
+        self.assertIsNotNone(proj)
+        assert proj is not None
+        self.assertEqual(proj["active_stage"], 11)
+        self.assertEqual(len(proj["stages"]), 11)
+
+        files = proj["files"]
+        paths = {f["path"] for f in files}
+        for expected in (
+            "replica/recon.md",
+            "replica/features.csv",
+            "replica/schema.sql",
+            "replica/design/tokens.json",
+            "web/index.html",
+            "backend/main.py",
+            "replica/parity.md",
+            "replica/fixes.md",
+            "replica/brand.json",
+            "replica/launch/listing.json",
+            "replica/deploy.md",
+        ):
+            self.assertIn(expected, paths)
+
+        sweep = brand_sweep(files, avoid=["Calendly"], domains=["calendly.com"], colors=["#006bff"])
+        self.assertTrue(sweep["clean"], f"Expected clean brand sweep, got: {sweep['hits']}")
+
+        last_audits = proj["stages"][-1]["structured_data"]["audits"]
+        self.assertTrue(last_audits["contrast"]["passed"])
+        self.assertTrue(last_audits["listing"]["passed"])
+        self.assertGreaterEqual(last_audits["parity"]["feature_score"], 80.0)
+
+    def test_ci_injection_and_pro_tools(self) -> None:
+        prep = prepare_files_with_ci(
+            [{"path": "flutter_app/lib/main.dart", "content": "void main() {}"}]
+        )
+        self.assertEqual(prep["stack_detected"], "flutter_android")
+        self.assertIn(".github/workflows/build-apk.yml", prep["injected_files"])
+
+        ca = contrast_audit(
+            {
+                "color": {"bg": "#0b1020", "text": "#f8fafc"},
+                "pairs": [["text", "bg"]],
+            }
+        )
+        self.assertTrue(ca["passed"])
+
+        pa = parity_audit(
+            "feature,area,priority,original,clone,notes\n"
+            "Auth,core,must,yes,yes,\n"
+            "Booking,core,must,yes,yes,\n"
+        )
+        self.assertEqual(pa["feature_score"], 100.0)
+        self.assertTrue(pa["shippable"])
+
+        ll = listing_lint(
+            {
+                "avoid": ["Calendly"],
+                "google_play": {
+                    "title": "SlotCraft Links",
+                    "short_description": "Share booking links with zero per-seat pricing surprises.",
+                    "full_description": "Clean scheduling for small teams.",
+                },
+            }
+        )
+        self.assertTrue(ll["passed"])
+
+    def test_github_pusher_atomic_flow_mocked(self) -> None:
+        responses = []
+
+        class _FakeResp:
+            def __init__(self, status_code: int, data: dict):
+                self.status_code = status_code
+                self._data = data
+                self.text = str(data)
+
+            def json(self) -> dict:
+                return self._data
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url: str):
+                if url.endswith("/user"):
+                    return _FakeResp(200, {"login": "akashtyagi534-tech"})
+                if "/repos/akashtyagi534-tech/demo-repo/git/ref/heads/main" in url:
+                    return _FakeResp(200, {"object": {"sha": "base_commit_sha"}})
+                if "/repos/akashtyagi534-tech/demo-repo/git/commits/base_commit_sha" in url:
+                    return _FakeResp(200, {"tree": {"sha": "base_tree_sha"}})
+                if url.endswith("/repos/akashtyagi534-tech/demo-repo"):
+                    return _FakeResp(404, {"message": "Not Found"})
+                return _FakeResp(404, {})
+
+            async def post(self, url: str, json=None):
+                responses.append((url, json))
+                if url.endswith("/user/repos"):
+                    return _FakeResp(
+                        201,
+                        {
+                            "default_branch": "main",
+                            "html_url": "https://github.com/akashtyagi534-tech/demo-repo",
+                        },
+                    )
+                if url.endswith("/git/blobs"):
+                    return _FakeResp(201, {"sha": "blob_sha_1"})
+                if url.endswith("/git/trees"):
+                    return _FakeResp(201, {"sha": "new_tree_sha"})
+                if url.endswith("/git/commits"):
+                    return _FakeResp(201, {"sha": "new_commit_sha"})
+                return _FakeResp(400, {})
+
+            async def patch(self, url: str, json=None):
+                responses.append((url, json))
+                return _FakeResp(200, {"object": {"sha": "new_commit_sha"}})
+
+        with patch("github_pusher.httpx.AsyncClient", _FakeClient):
+            res = asyncio.run(
+                push_project_to_github(
+                    token="ghp_fake",
+                    repo_name="demo-repo",
+                    owner="akashtyagi534-tech",
+                    files=[{"path": "web/index.html", "content": "<h1>Hello</h1>"}],
+                )
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["commit_sha"], "new_commit_sha")
+            self.assertIn("Dockerfile", res["injected_files"])
+
+
+if __name__ == "__main__":
+    unittest.main()

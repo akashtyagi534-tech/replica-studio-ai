@@ -1,0 +1,84 @@
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/studio_models.dart';
+
+class VaultStorage {
+  static const _kBackendUrl = 'vault_backend_url';
+  static const _kGeminiKey = 'vault_gemini_key';
+  static const _kAnthropicKey = 'vault_anthropic_key';
+  static const _kOpenAiKey = 'vault_openai_key';
+  static const _kGroqKey = 'vault_groq_key';
+  static const _kPreferredProvider = 'vault_preferred_provider';
+  static const _kGithubToken = 'vault_github_token';
+  static const _kGithubOwner = 'vault_github_owner';
+  static const _kPrivateRepo = 'vault_private_repo';
+  static const _kOtaManifest = 'vault_ota_manifest_json';
+
+  Future<StudioVaultSettings> loadSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    final defaults = StudioVaultSettings.defaults();
+    return StudioVaultSettings(
+      backendUrl: prefs.getString(_kBackendUrl) ?? defaults.backendUrl,
+      geminiKey: prefs.getString(_kGeminiKey) ?? '',
+      anthropicKey: prefs.getString(_kAnthropicKey) ?? '',
+      openaiKey: prefs.getString(_kOpenAiKey) ?? '',
+      groqKey: prefs.getString(_kGroqKey) ?? '',
+      preferredProvider: prefs.getString(_kPreferredProvider) ?? 'auto',
+      githubToken: prefs.getString(_kGithubToken) ?? '',
+      githubOwner: prefs.getString(_kGithubOwner) ?? defaults.githubOwner,
+      privateRepo: prefs.getBool(_kPrivateRepo) ?? false,
+    );
+  }
+
+  Future<void> saveSettings(StudioVaultSettings settings) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kBackendUrl, settings.backendUrl.trim());
+    await prefs.setString(_kGeminiKey, settings.geminiKey.trim());
+    await prefs.setString(_kAnthropicKey, settings.anthropicKey.trim());
+    await prefs.setString(_kOpenAiKey, settings.openaiKey.trim());
+    await prefs.setString(_kGroqKey, settings.groqKey.trim());
+    await prefs.setString(_kPreferredProvider, settings.preferredProvider);
+    await prefs.setString(_kGithubToken, settings.githubToken.trim());
+    await prefs.setString(
+      _kGithubOwner,
+      settings.githubOwner.trim().isEmpty ? 'akashtyagi534-tech' : settings.githubOwner.trim(),
+    );
+    await prefs.setBool(_kPrivateRepo, settings.privateRepo);
+  }
+
+  Future<void> saveOtaSkills(List<SkillStageSpec> skills, String version) async {
+    final prefs = await SharedPreferences.getInstance();
+    final payload = {
+      'version': version,
+      'skills': skills
+          .map((s) => {
+                'number': s.number,
+                'key': s.key,
+                'title': s.title,
+                'short_label': s.shortLabel,
+                'description': s.description,
+                'rules': s.rules,
+                'artifacts': s.artifacts,
+              })
+          .toList(),
+    };
+    await prefs.setString(_kOtaManifest, jsonEncode(payload));
+  }
+
+  Future<({String version, List<SkillStageSpec> skills})?> loadOtaSkills() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kOtaManifest);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      final list = (decoded['skills'] as List? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map(SkillStageSpec.fromJson)
+          .toList();
+      if (list.isEmpty) return null;
+      return (version: (decoded['version'] ?? '2.1.0').toString(), skills: list);
+    } catch (_) {
+      return null;
+    }
+  }
+}

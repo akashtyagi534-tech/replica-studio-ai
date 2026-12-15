@@ -1,0 +1,11 @@
+{
+  "name": "Replica Studio AI Pro",
+  "short_name": "ReplicaPro",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#0B1020",
+  "theme_color": "#10B981",
+  "description": "11-Stage Autonomous Software Factory & GitHub Auto-Pusher",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false
+}

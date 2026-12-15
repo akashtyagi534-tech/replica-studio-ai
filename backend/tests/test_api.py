@@ -1,0 +1,190 @@
+"""Automated test suite for Replica Studio AI Pro FastAPI backend."""
+
+from __future__ import annotations
+
+import io
+import os
+import sys
+import tempfile
+import unittest
+import zipfile
+from unittest.mock import AsyncMock, patch
+
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+TEST_DB = os.path.join(tempfile.gettempdir(), "replica_studio_test.sqlite")
+if os.path.exists(TEST_DB):
+    os.remove(TEST_DB)
+os.environ["REPLICA_DB_PATH"] = TEST_DB
+
+from fastapi.testclient import TestClient  # noqa: E402
+from main import app  # noqa: E402
+from skills_engine import extract_html_snapshot  # noqa: E402
+from github_pusher import prepare_files_with_ci  # noqa: E402
+
+
+class BackendEngineTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.client = TestClient(app)
+
+    def test_health_and_ota_manifest(self) -> None:
+        r = self.client.get("/api/health")
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["loaded_skills"], 11)
+
+        m = self.client.get("/api/ota/skills-manifest")
+        self.assertEqual(m.status_code, 200)
+        manifest = m.json()
+        self.assertEqual(manifest["skill_count"], 11)
+        keys = [s["key"] for s in manifest["skills"]]
+        self.assertEqual(
+            keys,
+            [
+                "recon",
+                "architect",
+                "design",
+                "build",
+                "backend",
+                "test",
+                "diff",
+                "entrepreneur",
+                "brand",
+                "launch",
+                "deploy",
+            ],
+        )
+
+    def test_html_dom_and_api_extractor(self) -> None:
+        sample_html = """
+        <!doctype html>
+        <html>
+          <head>
+            <title>AcmeBoard | Team Tasks</title>
+            <meta name="description" content="Organize sprints fast." />
+            <meta name="theme-color" content="#0066ff" />
+            <style>body { color: #111827; font-family: Inter, sans-serif; }</style>
+          </head>
+          <body>
+            <header><nav><a href="/pricing">Pricing</a><a href="/docs">Docs</a></nav></header>
+            <h1>Ship faster</h1>
+            <form action="/api/v1/signup" method="post">
+              <input name="email" type="email" placeholder="Work email" />
+              <button type="submit">Start Free</button>
+            </form>
+            <script>fetch('/api/v1/boards').then(r => r.json());</script>
+          </body>
+        </html>
+        """
+        snap = extract_html_snapshot(sample_html, "https://acmeboard.example.com")
+        self.assertEqual(snap["title"], "AcmeBoard | Team Tasks")
+        self.assertEqual(snap["domain"], "acmeboard.example.com")
+        self.assertIn("#0066ff", snap["color_tokens"])
+        self.assertIn("#111827", snap["color_tokens"])
+        self.assertEqual(len(snap["forms"]), 1)
+        self.assertIn("/api/v1/boards", snap["public_api_endpoints"])
+        self.assertTrue(any(n["text"] == "Pricing" for n in snap["navigation"]))
+
+    def test_full_11_stage_pipeline_and_zip_export(self) -> None:
+        r = self.client.post(
+            "/api/pipeline/run-all",
+            json={
+                "app_idea": "Lightweight client booking calendar with SMS reminders",
+                "repo_name": "slotcraft-demo",
+                "platform": "web_fullstack",
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        payload = r.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["stages_completed"], 11)
+        project = payload["project"]
+        self.assertEqual(project["active_stage"], 11)
+        paths = {f["path"] for f in project["files"]}
+        self.assertIn("replica/recon.md", paths)
+        self.assertIn("replica/features.csv", paths)
+        self.assertIn("replica/schema.sql", paths)
+        self.assertIn("replica/design/tokens.json", paths)
+        self.assertIn("web/index.html", paths)
+        self.assertIn("backend/main.py", paths)
+        self.assertIn("replica/brand.json", paths)
+        self.assertIn("replica/launch/listing.json", paths)
+        self.assertIn("replica/deploy.md", paths)
+
+        audits = payload["audits"]
+        self.assertTrue(audits["contrast"]["passed"])
+        self.assertTrue(audits["listing"]["passed"])
+        self.assertGreaterEqual(audits["parity"]["feature_score"], 80.0)
+
+        # Export ZIP
+        z = self.client.post("/api/project/export-zip", json={"project_id": payload["project_id"]})
+        self.assertEqual(z.status_code, 200)
+        self.assertEqual(z.headers["content-type"], "application/zip")
+        zf = zipfile.ZipFile(io.BytesIO(z.content))
+        names = zf.namelist()
+        self.assertTrue(any(n.endswith("web/index.html") for n in names))
+        self.assertTrue(any(n.endswith("replica/deploy.md") for n in names))
+
+    def test_single_stage_run_and_ci_injection(self) -> None:
+        r1 = self.client.post(
+            "/api/recon",
+            json={"app_idea": "Invoice tracker for freelancers", "repo_name": "billpulse"},
+        )
+        self.assertEqual(r1.status_code, 200)
+        pid = r1.json()["project_id"]
+
+        r2 = self.client.post(
+            "/api/pipeline/run-stage",
+            json={"project_id": pid, "stage": "design"},
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()["stage_key"], "design")
+        self.assertTrue(r2.json()["audits"]["contrast"]["passed"])
+
+        # CI injection detection
+        flutter_prep = prepare_files_with_ci(
+            [{"path": "lib/main.dart", "content": "void main() {}"}]
+        )
+        self.assertEqual(flutter_prep["stack_detected"], "flutter_android")
+        self.assertIn(".github/workflows/build-apk.yml", flutter_prep["injected_files"])
+
+        py_prep = prepare_files_with_ci(
+            [{"path": "backend/main.py", "content": "print(1)"}]
+        )
+        self.assertEqual(py_prep["stack_detected"], "python_web")
+        self.assertIn("Dockerfile", py_prep["injected_files"])
+
+    def test_github_push_endpoint_mocked(self) -> None:
+        mock_res = {
+            "ok": True,
+            "owner": "akashtyagi534-tech",
+            "repo": "demo-app",
+            "repo_url": "https://github.com/akashtyagi534-tech/demo-app",
+            "actions_url": "https://github.com/akashtyagi534-tech/demo-app/actions",
+            "branch": "main",
+            "commit_sha": "abc1234",
+            "created_repo": True,
+            "files_pushed": 2,
+            "injected_files": ["Dockerfile"],
+            "stack_detected": "web_static",
+        }
+        with patch("main.push_project_to_github", new=AsyncMock(return_value=mock_res)):
+            resp = self.client.post(
+                "/api/github/push-project",
+                json={
+                    "github_token": "ghp_testtoken",
+                    "repo_name": "demo-app",
+                    "owner": "akashtyagi534-tech",
+                    "files": [{"path": "web/index.html", "content": "<h1>Hi</h1>"}],
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json()["repo_url"], "https://github.com/akashtyagi534-tech/demo-app")
+
+
+if __name__ == "__main__":
+    unittest.main()
