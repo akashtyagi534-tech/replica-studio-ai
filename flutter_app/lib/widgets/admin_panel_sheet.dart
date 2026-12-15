@@ -28,6 +28,7 @@ class _AdminPanelSheetState extends State<AdminPanelSheet> {
   final _pinCtrl = TextEditingController();
   late final TextEditingController _priceCtrl;
   late final TextEditingController _trialsCtrl;
+  late final TextEditingController _welcomeBalCtrl;
   late final TextEditingController _upiCtrl;
   late final TextEditingController _payeeCtrl;
   late final TextEditingController _rzpCtrl;
@@ -50,6 +51,7 @@ class _AdminPanelSheetState extends State<AdminPanelSheet> {
     final c = widget.initialConfig;
     _priceCtrl = TextEditingController(text: c.buildPriceInr.toString());
     _trialsCtrl = TextEditingController(text: c.freeTrialBuilds.toString());
+    _welcomeBalCtrl = TextEditingController(text: c.initialBalanceInr.toString());
     _upiCtrl = TextEditingController(text: c.upiId);
     _payeeCtrl = TextEditingController(text: c.upiPayeeName);
     _rzpCtrl = TextEditingController(text: c.razorpayKeyId);
@@ -64,6 +66,7 @@ class _AdminPanelSheetState extends State<AdminPanelSheet> {
     _pinCtrl.dispose();
     _priceCtrl.dispose();
     _trialsCtrl.dispose();
+    _welcomeBalCtrl.dispose();
     _upiCtrl.dispose();
     _payeeCtrl.dispose();
     _rzpCtrl.dispose();
@@ -106,7 +109,8 @@ class _AdminPanelSheetState extends State<AdminPanelSheet> {
 
   RemotePublicConfig _buildUpdatedConfig() => RemotePublicConfig(
         buildPriceInr: int.tryParse(_priceCtrl.text.trim()) ?? 10,
-        freeTrialBuilds: int.tryParse(_trialsCtrl.text.trim()) ?? 1,
+        freeTrialBuilds: int.tryParse(_trialsCtrl.text.trim()) ?? 50,
+        initialBalanceInr: int.tryParse(_welcomeBalCtrl.text.trim()) ?? 500,
         upiId: _upiCtrl.text.trim(),
         upiPayeeName: _payeeCtrl.text.trim(),
         razorpayKeyId: _rzpCtrl.text.trim(),
@@ -317,6 +321,8 @@ class _AdminPanelSheetState extends State<AdminPanelSheet> {
                   Expanded(child: _numField(_trialsCtrl, 'Free Trial Builds')),
                 ],
               ),
+              const SizedBox(height: 8),
+              _numField(_welcomeBalCtrl, 'New User Welcome Balance (₹ INR)'),
               const SizedBox(height: 8),
               _txtField(_upiCtrl, 'Owner UPI ID', 'akashtyagi534@okaxis'),
               const SizedBox(height: 8),

@@ -30,4 +30,13 @@ class AppPickerService {
     }
     return ApkExtractedMetadata.fromMap(raw);
   }
+
+  Future<ApkExtractedMetadata?> pickAndInspectApkFile() async {
+    if (kIsWeb) {
+      throw UnsupportedError('Local APK file picking is only available on Android devices.');
+    }
+    final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('pickAndInspectApkFile');
+    if (raw == null) return null;
+    return ApkExtractedMetadata.fromMap(raw);
+  }
 }

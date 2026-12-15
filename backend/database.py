@@ -119,13 +119,14 @@ class StudioDatabase:
                     CREATE TABLE IF NOT EXISTS app_config (
                         id INTEGER PRIMARY KEY CHECK (id = 1),
                         build_price_inr INTEGER NOT NULL DEFAULT 10,
-                        free_trial_builds INTEGER NOT NULL DEFAULT 1,
+                        free_trial_builds INTEGER NOT NULL DEFAULT 50,
+                        initial_balance_inr INTEGER NOT NULL DEFAULT 500,
                         upi_id TEXT NOT NULL DEFAULT 'akashtyagi534@okaxis',
                         upi_payee_name TEXT NOT NULL DEFAULT 'Replica Studio AI Pro',
                         razorpay_key_id TEXT NOT NULL DEFAULT '',
                         ota_banner_text TEXT NOT NULL DEFAULT '',
-                        min_supported_version TEXT NOT NULL DEFAULT '3.0.0',
-                        latest_version TEXT NOT NULL DEFAULT '3.0.0',
+                        min_supported_version TEXT NOT NULL DEFAULT '4.0.0',
+                        latest_version TEXT NOT NULL DEFAULT '4.0.0',
                         kill_switch INTEGER NOT NULL DEFAULT 0,
                         owner_handle TEXT NOT NULL DEFAULT 'akashtyagi534-tech',
                         admin_pin TEXT NOT NULL DEFAULT 'ReplicaAdmin2026',
@@ -134,8 +135,8 @@ class StudioDatabase:
 
                     CREATE TABLE IF NOT EXISTS wallets (
                         user_id TEXT PRIMARY KEY,
-                        balance_inr INTEGER NOT NULL DEFAULT 0,
-                        free_trials_left INTEGER NOT NULL DEFAULT 1,
+                        balance_inr INTEGER NOT NULL DEFAULT 500,
+                        free_trials_left INTEGER NOT NULL DEFAULT 0,
                         total_builds INTEGER NOT NULL DEFAULT 0,
                         updated_at TEXT NOT NULL
                     );
@@ -177,15 +178,19 @@ class StudioDatabase:
                     );
                     """
                 )
+                cols = [r["name"] for r in conn.execute("PRAGMA table_info(app_config)").fetchall()]
+                if "initial_balance_inr" not in cols:
+                    conn.execute("ALTER TABLE app_config ADD COLUMN initial_balance_inr INTEGER NOT NULL DEFAULT 500")
                 existing_cfg = conn.execute("SELECT id FROM app_config WHERE id = 1").fetchone()
                 if existing_cfg is None:
                     conn.execute(
                         """
                         INSERT INTO app_config (
-                            id, build_price_inr, free_trial_builds, upi_id, upi_payee_name,
-                            razorpay_key_id, ota_banner_text, min_supported_version,
-                            latest_version, kill_switch, owner_handle, admin_pin, updated_at
-                        ) VALUES (1, 10, 1, ?, ?, ?, '', '3.0.0', '3.0.0', 0, 'akashtyagi534-tech', ?, ?)
+                            id, build_price_inr, free_trial_builds, initial_balance_inr,
+                            upi_id, upi_payee_name, razorpay_key_id, ota_banner_text,
+                            min_supported_version, latest_version, kill_switch,
+                            owner_handle, admin_pin, updated_at
+                        ) VALUES (1, 10, 50, 500, ?, ?, ?, '', '4.0.0', '4.0.0', 0, 'akashtyagi534-tech', ?, ?)
                         """,
                         (
                             os.environ.get("REPLICA_OWNER_UPI", "akashtyagi534@okaxis"),
@@ -461,20 +466,23 @@ class StudioDatabase:
                 if row is None:
                     return {
                         "build_price_inr": 10,
-                        "free_trial_builds": 1,
+                        "free_trial_builds": 50,
+                        "initial_balance_inr": 500,
                         "upi_id": "akashtyagi534@okaxis",
                         "upi_payee_name": "Replica Studio AI Pro",
                         "razorpay_key_id": "",
                         "ota_banner_text": "",
-                        "min_supported_version": "3.0.0",
-                        "latest_version": "3.0.0",
+                        "min_supported_version": "4.0.0",
+                        "latest_version": "4.0.0",
                         "kill_switch": False,
                         "owner_handle": "akashtyagi534-tech",
                         "updated_at": utc_now(),
                     }
+                row_dict = dict(row)
                 return {
                     "build_price_inr": int(row["build_price_inr"]),
                     "free_trial_builds": int(row["free_trial_builds"]),
+                    "initial_balance_inr": int(row_dict.get("initial_balance_inr", 500)),
                     "upi_id": row["upi_id"],
                     "upi_payee_name": row["upi_payee_name"],
                     "razorpay_key_id": row["razorpay_key_id"],
@@ -512,13 +520,14 @@ class StudioDatabase:
                 row = conn.execute("SELECT * FROM app_config WHERE id = 1").fetchone()
                 current = dict(row) if row else {}
                 build_price = max(0, int(updates.get("build_price_inr", current.get("build_price_inr", 10))))
-                free_trials = max(0, int(updates.get("free_trial_builds", current.get("free_trial_builds", 1))))
+                free_trials = max(0, int(updates.get("free_trial_builds", current.get("free_trial_builds", 50))))
+                init_bal = max(0, int(updates.get("initial_balance_inr", current.get("initial_balance_inr", 500))))
                 upi_id = str(updates.get("upi_id", current.get("upi_id", "akashtyagi534@okaxis"))).strip()
                 upi_payee = str(updates.get("upi_payee_name", current.get("upi_payee_name", "Replica Studio AI Pro"))).strip()
                 rzp_key = str(updates.get("razorpay_key_id", current.get("razorpay_key_id", ""))).strip()
                 banner = str(updates.get("ota_banner_text", current.get("ota_banner_text", ""))).strip()
-                min_ver = str(updates.get("min_supported_version", current.get("min_supported_version", "3.0.0"))).strip()
-                latest_ver = str(updates.get("latest_version", current.get("latest_version", "3.0.0"))).strip()
+                min_ver = str(updates.get("min_supported_version", current.get("min_supported_version", "4.0.0"))).strip()
+                latest_ver = str(updates.get("latest_version", current.get("latest_version", "4.0.0"))).strip()
                 kill_sw = 1 if bool(updates.get("kill_switch", bool(current.get("kill_switch", 0)))) else 0
                 new_pin = str(updates.get("new_admin_pin") or "").strip() or current.get("admin_pin", "ReplicaAdmin2026")
                 conn.execute(
@@ -526,6 +535,7 @@ class StudioDatabase:
                     UPDATE app_config SET
                         build_price_inr = ?,
                         free_trial_builds = ?,
+                        initial_balance_inr = ?,
                         upi_id = ?,
                         upi_payee_name = ?,
                         razorpay_key_id = ?,
@@ -540,6 +550,7 @@ class StudioDatabase:
                     (
                         build_price,
                         free_trials,
+                        init_bal,
                         upi_id,
                         upi_payee,
                         rzp_key,
@@ -565,13 +576,22 @@ class StudioDatabase:
             try:
                 row = conn.execute("SELECT * FROM wallets WHERE user_id = ?", (uid,)).fetchone()
                 if row is None:
+                    welcome_bal = int(cfg.get("initial_balance_inr", 500))
+                    # When welcome balance funds the free builds (₹500 = 50 × ₹10), keep separate free_trials_left at 0
+                    # so ₹10 deducts cleanly per build (500 -> 490 -> ...). If Admin sets initial_balance_inr=0, use free_trial_builds.
+                    trials = 0 if welcome_bal > 0 else int(cfg.get("free_trial_builds", 50))
                     conn.execute(
                         """
                         INSERT INTO wallets (user_id, balance_inr, free_trials_left, total_builds, updated_at)
-                        VALUES (?, 0, ?, 0, ?)
+                        VALUES (?, ?, ?, 0, ?)
                         """,
-                        (uid, cfg["free_trial_builds"], now),
+                        (uid, welcome_bal, trials, now),
                     )
+                    if welcome_bal > 0:
+                        conn.execute(
+                            "INSERT INTO wallet_ledger (user_id, delta_inr, reason, created_at) VALUES (?, ?, ?, ?)",
+                            (uid, welcome_bal, "Welcome Bonus (50 Free Builds • ₹500)", now),
+                        )
                     conn.commit()
                     row = conn.execute("SELECT * FROM wallets WHERE user_id = ?", (uid,)).fetchone()
                 ledger = conn.execute(

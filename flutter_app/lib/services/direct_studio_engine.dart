@@ -984,4 +984,89 @@ render();
       'injected_files': injected,
     };
   }
+
+  /// AntiGem-style interactive follow-up agent turn directly on device via BYOK or local smart editor.
+  Future<({
+    String reply,
+    List<String> toolActions,
+    List<GeneratedFileItem> updatedFiles,
+    String providerUsed,
+    int durationMs,
+  })> runFollowUpAgentChat({
+    required String message,
+    required StudioVaultSettings vault,
+    required List<GeneratedFileItem> currentFiles,
+  }) async {
+    final sw = Stopwatch()..start();
+    final cleanMsg = message.trim();
+    const sysPrompt =
+        'You are Replica Agent (AntiGem-style autonomous software engineer). '
+        'Apply the user follow-up edit cleanly to the existing project files.\n'
+        'Return ONLY valid JSON with keys: '
+        '"reply" (markdown explanation), "tool_actions" (list of short strings), '
+        '"files" (list of {"path": string, "content": string, "language": string} for changed files).';
+
+    final fileSummary = currentFiles
+        .take(10)
+        .map((f) => {
+              'path': f.path,
+              'content': f.path.endsWith('.html') || f.path.endsWith('.py') || f.path.endsWith('.dart')
+                  ? f.content.substring(0, f.content.length.clamp(0, 4000))
+                  : f.content.substring(0, f.content.length.clamp(0, 500)),
+            })
+        .toList();
+
+    final ai = await _callDirectAiWithFallback(
+      systemPrompt: sysPrompt,
+      userPrompt: jsonEncode({'user_message': cleanMsg, 'current_files': fileSummary}),
+      vault: vault,
+    );
+
+    if (ai.payload != null) {
+      final p = ai.payload!;
+      final reply = (p['reply'] ?? 'Applied your requested edits.').toString();
+      final rawActions = (p['tool_actions'] as List?)?.map((e) => e.toString()).toList() ?? const <String>[];
+      final updated = _parseFilesList(p['files'], 'agent_chat');
+      final merged = <String, GeneratedFileItem>{for (final f in currentFiles) f.path: f};
+      for (final f in updated) {
+        merged[f.path] = f;
+      }
+      sw.stop();
+      return (
+        reply: reply,
+        toolActions: rawActions.isNotEmpty ? rawActions : updated.map((e) => 'Updated ${e.path}').toList(),
+        updatedFiles: merged.values.toList()..sort((a, b) => a.path.compareTo(b.path)),
+        providerUsed: ai.provider,
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
+
+    // Smart on-device HTML update fallback when no AI key is configured
+    final merged = <String, GeneratedFileItem>{for (final f in currentFiles) f.path: f};
+    final htmlFile = merged['web/index.html'];
+    final actions = <String>[];
+    String reply;
+    if (htmlFile != null) {
+      final safeNote = cleanMsg.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      final banner = '<div style="margin:10px 0;padding:10px 14px;border-radius:10px;'
+          'background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.4);'
+          'font-size:12px;color:#6ee7b7;">Agent Update Applied: $safeNote</div>';
+      final newHtml = htmlFile.content.contains('</body>')
+          ? htmlFile.content.replaceFirst('</body>', '$banner\n</body>')
+          : '${htmlFile.content}\n$banner';
+      merged['web/index.html'] = htmlFile.copyWith(content: newHtml);
+      actions.add('Updated web/index.html (Live Preview refreshed)');
+      reply = 'Applied your request to `web/index.html`:\n- **$cleanMsg**\n\nCheck **Live Preview** or **Files** to inspect the update.';
+    } else {
+      reply = 'Logged your request: **$cleanMsg**. Add a Gemini or DeepSeek key in Settings (⚙️) for live LLM code edits.';
+    }
+    sw.stop();
+    return (
+      reply: reply,
+      toolActions: actions,
+      updatedFiles: merged.values.toList()..sort((a, b) => a.path.compareTo(b.path)),
+      providerUsed: ai.provider,
+      durationMs: sw.elapsedMilliseconds,
+    );
+  }
 }

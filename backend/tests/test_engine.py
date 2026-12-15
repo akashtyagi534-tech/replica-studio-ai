@@ -248,36 +248,37 @@ class CoreEngineTests(unittest.TestCase):
 
         uid = "device_test_01"
         wallet = self.db.get_or_create_wallet(uid)
-        self.assertEqual(wallet["free_trials_left"], 1)
-        self.assertEqual(wallet["balance_inr"], 0)
+        self.assertEqual(wallet["balance_inr"], 500)
+        self.assertEqual(wallet["builds_available"], 50)
 
-        # Free trial build costs ₹0
+        # Build deducts ₹10 from ₹500 welcome balance
         c1 = self.db.charge_build(uid)
-        self.assertTrue(c1["used_free_trial"])
-        self.assertEqual(c1["charged_inr"], 0)
-
-        # Next build requires ₹10
-        with self.assertRaises(ValueError):
-            self.db.charge_build(uid)
+        self.assertFalse(c1["used_free_trial"])
+        self.assertEqual(c1["charged_inr"], 10)
+        self.assertEqual(c1["wallet"]["balance_inr"], 490)
 
         # Signed coupon generation & redemption
         code = generate_signed_coupon(50, "TEST50")
         self.assertEqual(parse_signed_coupon(code), 50)
         red = self.db.redeem_recharge_code(uid, code)
         self.assertEqual(red["credited_inr"], 50)
-        self.assertEqual(red["wallet"]["balance_inr"], 50)
+        self.assertEqual(red["wallet"]["balance_inr"], 540)
 
         # UTR submit & admin approve
         utr = self.db.submit_utr(uid, 100, "UTR123456789012")
         self.assertEqual(utr["status"], "pending")
         app_res = self.db.approve_utr(utr["request_id"], approve=True)
-        self.assertEqual(app_res["wallet"]["balance_inr"], 150)
+        self.assertEqual(app_res["wallet"]["balance_inr"], 640)
 
-        # Paid ₹10 build deduction
-        c2 = self.db.charge_build(uid)
-        self.assertFalse(c2["used_free_trial"])
-        self.assertEqual(c2["charged_inr"], 10)
-        self.assertEqual(c2["wallet"]["balance_inr"], 140)
+        # Admin switch to strict trial mode (0 welcome balance, 1 free trial)
+        self.db.update_admin_config({"initial_balance_inr": 0, "free_trial_builds": 1})
+        w2 = self.db.get_or_create_wallet("device_test_02")
+        self.assertEqual(w2["balance_inr"], 0)
+        self.assertEqual(w2["free_trials_left"], 1)
+        t1 = self.db.charge_build("device_test_02")
+        self.assertTrue(t1["used_free_trial"])
+        with self.assertRaises(ValueError):
+            self.db.charge_build("device_test_02")
 
         # Admin state listing (must not deadlock)
         state = self.db.list_admin_state()

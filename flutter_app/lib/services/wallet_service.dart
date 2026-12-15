@@ -13,6 +13,7 @@ class WalletService {
   static const _kLedgerSig = 'wallet_signed_ledger_hmac';
   static const _kRemoteConfigJson = 'wallet_remote_config_json';
   static const _kAdminPinLocal = 'wallet_admin_pin_local';
+  static const _kV4WelcomeGranted = 'wallet_v4_welcome_granted';
 
   // Shared HMAC secrets for signed credit ledger & offline/online coupon verification
   static const _ledgerSecret = 'ReplicaStudioProV3SignedWalletSecret2026';
@@ -95,10 +96,10 @@ class WalletService {
     if (raw != null && sig != null && _hmac(_ledgerSecret, '$uid|$raw') == sig) {
       try {
         final map = jsonDecode(raw) as Map<String, dynamic>;
-        return WalletState(
+        var loaded = WalletState(
           userId: uid,
           balanceInr: (map['balance_inr'] as num?)?.toInt() ?? 0,
-          freeTrialsLeft: (map['free_trials_left'] as num?)?.toInt() ?? cfg.freeTrialBuilds,
+          freeTrialsLeft: (map['free_trials_left'] as num?)?.toInt() ?? 0,
           totalBuilds: (map['total_builds'] as num?)?.toInt() ?? 0,
           buildPriceInr: cfg.buildPriceInr,
           redeemedCodes: ((map['redeemed_codes'] as List?) ?? const []).map((e) => e.toString()).toList(),
@@ -111,19 +112,55 @@ class WalletService {
               .map(WalletLedgerEntry.fromJson)
               .toList(),
         );
+        final v4Granted = prefs.getBool(_kV4WelcomeGranted) ?? false;
+        if (!v4Granted && loaded.balanceInr < cfg.initialBalanceInr && loaded.balanceInr == 0) {
+          loaded = WalletState(
+            userId: loaded.userId,
+            balanceInr: cfg.initialBalanceInr,
+            freeTrialsLeft: loaded.freeTrialsLeft,
+            totalBuilds: loaded.totalBuilds,
+            buildPriceInr: cfg.buildPriceInr,
+            redeemedCodes: loaded.redeemedCodes,
+            utrRequests: loaded.utrRequests,
+            ledger: [
+              WalletLedgerEntry(
+                deltaInr: cfg.initialBalanceInr,
+                reason: 'v4.0.0 Free Welcome Bonus (50 Free Builds)',
+                createdAt: DateTime.now().toUtc().toIso8601String(),
+              ),
+              ...loaded.ledger,
+            ],
+          );
+          await prefs.setBool(_kV4WelcomeGranted, true);
+          await _persistWallet(loaded);
+        } else if (!v4Granted) {
+          await prefs.setBool(_kV4WelcomeGranted, true);
+        }
+        return loaded;
       } catch (_) {}
     }
 
+    final initialBal = cfg.initialBalanceInr;
+    final initialTrials = initialBal > 0 ? 0 : cfg.freeTrialBuilds;
     final initial = WalletState(
       userId: uid,
-      balanceInr: 0,
-      freeTrialsLeft: cfg.freeTrialBuilds,
+      balanceInr: initialBal,
+      freeTrialsLeft: initialTrials,
       totalBuilds: 0,
       buildPriceInr: cfg.buildPriceInr,
       redeemedCodes: const [],
       utrRequests: const [],
-      ledger: const [],
+      ledger: initialBal > 0
+          ? [
+              WalletLedgerEntry(
+                deltaInr: initialBal,
+                reason: 'Free Welcome Bonus (50 Free Builds • ₹$initialBal)',
+                createdAt: DateTime.now().toUtc().toIso8601String(),
+              ),
+            ]
+          : const [],
     );
+    await prefs.setBool(_kV4WelcomeGranted, true);
     await _persistWallet(initial);
     return initial;
   }
@@ -209,7 +246,7 @@ class WalletService {
   /// Generates an HMAC-signed coupon code `RPRO-<AMT>-<NONCE>-<SIG8>` compatible both offline & on backend.
   String generateSignedCoupon(int amountInr, {String? nonce}) {
     final rnd = Random.secure();
-    final chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     final cleanNonce = (nonce ??
             List.generate(6, (_) => chars[rnd.nextInt(chars.length)]).join())
         .toUpperCase()

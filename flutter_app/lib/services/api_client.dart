@@ -213,6 +213,30 @@ class StudioApiClient {
     return res.bodyBytes;
   }
 
+  Future<Map<String, dynamic>> sendAgentChat({
+    required String backendUrl,
+    required String message,
+    required StudioVaultSettings vault,
+    String? projectId,
+    required List<GeneratedFileItem> files,
+  }) async {
+    final uri = Uri.parse('${_base(backendUrl)}/api/agent/chat');
+    final res = await http
+        .post(
+          uri,
+          headers: _jsonHeaders,
+          body: jsonEncode({
+            'project_id': projectId,
+            'message': message.trim(),
+            'files': files.map((f) => f.toJson()).toList(),
+            'ai_keys': vault.toAiKeysPayload(),
+            'preferred_provider': vault.preferredProvider == 'auto' ? null : vault.preferredProvider,
+          }),
+        )
+        .timeout(const Duration(seconds: 75));
+    return _decodeOrThrow(res);
+  }
+
   Map<String, dynamic> _decodeOrThrow(http.Response res) {
     Map<String, dynamic> parsed = const {};
     try {

@@ -1,11 +1,14 @@
 package com.kavach.replicastudio
 
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
@@ -15,12 +18,16 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.util.zip.ZipFile
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val APP_PICKER_CHANNEL = "com.kavach.replicastudio/app_picker"
+        private const val PICK_APK_REQUEST = 4091
     }
+
+    private var pendingApkResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,9 +70,71 @@ class MainActivity : FlutterActivity() {
                             }
                         }.start()
                     }
+                    "pickAndInspectApkFile" -> {
+                        if (pendingApkResult != null) {
+                            result.error("BUSY", "APK picker is already open", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingApkResult = result
+                        try {
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(
+                                    Intent.EXTRA_MIME_TYPES,
+                                    arrayOf(
+                                        "application/vnd.android.package-archive",
+                                        "application/octet-stream"
+                                    )
+                                )
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, PICK_APK_REQUEST)
+                        } catch (e: Exception) {
+                            pendingApkResult = null
+                            result.error("PICKER_ERR", e.message, null)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_APK_REQUEST) return
+
+        val callback = pendingApkResult
+        pendingApkResult = null
+        if (callback == null) return
+
+        val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            callback.success(null)
+            return
+        }
+
+        Thread {
+            val tmpFile = File(cacheDir, "picked_target_${System.currentTimeMillis()}.apk")
+            try {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: throw IllegalStateException("Could not open selected APK stream")
+
+                val meta = extractMetadataFromApkFile(tmpFile)
+                runOnUiThread { callback.success(meta) }
+            } catch (e: Exception) {
+                runOnUiThread { callback.error("APK_PARSE_ERR", e.message, null) }
+            } finally {
+                try {
+                    if (tmpFile.exists()) tmpFile.delete()
+                } catch (_: Exception) {
+                }
+            }
+        }.start()
     }
 
     private fun getPkgInfoCompat(pkgName: String, flags: Int): PackageInfo {
@@ -78,37 +147,77 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun loadInstalledUserApps(): List<Map<String, Any>> {
+    private fun getPackageArchiveInfoCompat(apkPath: String, flags: Int): PackageInfo? {
         val pm = packageManager
-        val appInfos: List<ApplicationInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkPath, PackageManager.PackageInfoFlags.of(flags.toLong()))
         } else {
             @Suppress("DEPRECATION")
-            pm.getInstalledApplications(0)
+            pm.getPackageArchiveInfo(apkPath, flags)
+        }
+    }
+
+    private fun loadInstalledUserApps(): List<Map<String, Any>> {
+        val pm = packageManager
+
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(
+                launcherIntent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong())
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+        }
+
+        val appByPkg = LinkedHashMap<String, ApplicationInfo>()
+        val launcherPkgs = HashSet<String>()
+        for (ri in resolveInfos) {
+            val ai = ri.activityInfo?.applicationInfo ?: continue
+            launcherPkgs.add(ai.packageName)
+            appByPkg[ai.packageName] = ai
+        }
+
+        val installedApps: List<ApplicationInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        }
+        for (ai in installedApps) {
+            appByPkg.putIfAbsent(ai.packageName, ai)
         }
 
         val outList = mutableListOf<Map<String, Any>>()
-        for (ai in appInfos) {
-            if (ai.packageName == packageName) continue
+        for ((pkg, ai) in appByPkg) {
+            if (pkg == packageName) continue
             val isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             val isUpdatedSystem = (ai.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-            if (isSystem && !isUpdatedSystem) continue
+            val hasLauncher = launcherPkgs.contains(pkg)
+
+            // Keep all downloaded/sideloaded user APKs, updated system apps, and third-party launcher apps.
+            val keep = (!isSystem) || isUpdatedSystem || (hasLauncher && !pkg.startsWith("com.android."))
+            if (!keep) continue
 
             val srcPath = ai.publicSourceDir ?: ai.sourceDir ?: ""
-            if (srcPath.isBlank()) continue
-            val apkFile = File(srcPath)
-            if (!apkFile.exists()) continue
+            val apkFile = if (srcPath.isNotBlank()) File(srcPath) else null
+            val sizeMb = if (apkFile != null && apkFile.exists()) {
+                ((apkFile.length() / (1024.0 * 1024.0)) * 10.0).toInt() / 10.0
+            } else {
+                0.0
+            }
 
             val label = try {
                 pm.getApplicationLabel(ai).toString()
             } catch (_: Exception) {
-                ai.packageName
+                pkg
             }
 
             var versionName = "1.0"
             var versionCode = 1L
             try {
-                val pInfo = getPkgInfoCompat(ai.packageName, 0)
+                val pInfo = getPkgInfoCompat(pkg, 0)
                 versionName = pInfo.versionName ?: "1.0"
                 versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     pInfo.longVersionCode
@@ -120,21 +229,25 @@ class MainActivity : FlutterActivity() {
             }
 
             val iconBase64 = encodeAppIconBase64(pm, ai)
-            val sizeMb = ((apkFile.length() / (1024.0 * 1024.0)) * 10.0).toInt() / 10.0
-
             outList.add(
                 mapOf(
                     "appName" to label,
-                    "packageName" to ai.packageName,
+                    "packageName" to pkg,
                     "versionName" to versionName,
                     "versionCode" to versionCode,
                     "sizeMb" to sizeMb,
                     "sourceDir" to srcPath,
+                    "isSideloaded" to (!isSystem),
                     "iconBase64" to iconBase64
                 )
             )
         }
-        return outList.sortedBy { (it["appName"] as? String ?: "").lowercase() }
+
+        // Prioritize user-installed / sideloaded apps first, then alphabetical
+        return outList.sortedWith(
+            compareByDescending<Map<String, Any>> { it["isSideloaded"] == true }
+                .thenBy { (it["appName"] as? String ?: "").lowercase() }
+        )
     }
 
     private fun encodeAppIconBase64(pm: PackageManager, ai: ApplicationInfo): String {
@@ -143,17 +256,18 @@ class MainActivity : FlutterActivity() {
             val rawBitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
                 drawable.bitmap
             } else {
-                val w = drawable.intrinsicWidth.coerceAtLeast(48).coerceAtMost(96)
-                val h = drawable.intrinsicHeight.coerceAtLeast(48).coerceAtMost(96)
+                val w = drawable.intrinsicWidth.coerceAtLeast(32).coerceAtMost(64)
+                val h = drawable.intrinsicHeight.coerceAtLeast(32).coerceAtMost(64)
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bmp)
                 drawable.setBounds(0, 0, canvas.width, canvas.height)
                 drawable.draw(canvas)
                 bmp
             }
-            val scaled = Bitmap.createScaledBitmap(rawBitmap, 48, 48, true)
+            // Keep compact 32x32 PNG to stay well under Android Binder 1MB limit across 150+ apps
+            val scaled = Bitmap.createScaledBitmap(rawBitmap, 32, 32, true)
             val baos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.PNG, 85, baos)
+            scaled.compress(Bitmap.CompressFormat.PNG, 75, baos)
             Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
         } catch (_: Exception) {
             ""
@@ -194,6 +308,80 @@ class MainActivity : FlutterActivity() {
         val srcPath = appInfo?.publicSourceDir ?: appInfo?.sourceDir ?: ""
         val endpoints = if (srcPath.isNotBlank()) extractApkEndpointStrings(File(srcPath)) else emptyList()
 
+        return buildMetadataMap(
+            appName = appName,
+            pkgName = pkgName,
+            versionName = versionName,
+            versionCode = versionCode,
+            targetSdk = targetSdk,
+            activities = activities,
+            permissions = permissions,
+            endpoints = endpoints
+        )
+    }
+
+    private fun extractMetadataFromApkFile(apkFile: File): Map<String, Any> {
+        val pm = packageManager
+        val flags = PackageManager.GET_ACTIVITIES or PackageManager.GET_PERMISSIONS
+        val pInfo = getPackageArchiveInfoCompat(apkFile.absolutePath, flags)
+        val appInfo = pInfo?.applicationInfo
+        if (appInfo != null) {
+            appInfo.sourceDir = apkFile.absolutePath
+            appInfo.publicSourceDir = apkFile.absolutePath
+        }
+        val pkgName = pInfo?.packageName ?: apkFile.nameWithoutExtension
+        val appName = if (appInfo != null) {
+            try {
+                appInfo.loadLabel(pm).toString()
+            } catch (_: Exception) {
+                pkgName
+            }
+        } else {
+            apkFile.nameWithoutExtension
+        }
+
+        val versionName = pInfo?.versionName ?: "1.0"
+        val versionCode = if (pInfo != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pInfo.versionCode.toLong()
+            }
+        } else {
+            1L
+        }
+        val targetSdk = appInfo?.targetSdkVersion ?: 34
+        val activities = (pInfo?.activities?.mapNotNull { it.name } ?: emptyList())
+            .distinct()
+            .take(40)
+        val permissions = (pInfo?.requestedPermissions?.toList() ?: emptyList())
+            .distinct()
+            .take(60)
+        val endpoints = extractApkEndpointStrings(apkFile)
+
+        return buildMetadataMap(
+            appName = appName,
+            pkgName = pkgName,
+            versionName = versionName,
+            versionCode = versionCode,
+            targetSdk = targetSdk,
+            activities = activities,
+            permissions = permissions,
+            endpoints = endpoints
+        )
+    }
+
+    private fun buildMetadataMap(
+        appName: String,
+        pkgName: String,
+        versionName: String,
+        versionCode: Long,
+        targetSdk: Int,
+        activities: List<String>,
+        permissions: List<String>,
+        endpoints: List<String>
+    ): Map<String, Any> {
         val shortActivities = activities.take(10).map { it.substringAfterLast('.') }
         val shortPerms = permissions.take(10).map { it.substringAfterLast('.') }
         val reconSummary = buildString {

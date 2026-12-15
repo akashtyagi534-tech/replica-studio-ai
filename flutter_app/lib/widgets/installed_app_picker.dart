@@ -6,10 +6,12 @@ import 'glass_widgets.dart';
 
 class InstalledAppPickerSheet extends StatefulWidget {
   final AppPickerService pickerService;
+  final List<InstalledAppInfo>? preloadedApps;
 
   const InstalledAppPickerSheet({
     super.key,
     required this.pickerService,
+    this.preloadedApps,
   });
 
   @override
@@ -27,7 +29,12 @@ class _InstalledAppPickerSheetState extends State<InstalledAppPickerSheet> {
   @override
   void initState() {
     super.initState();
-    _loadApps();
+    if (widget.preloadedApps != null && widget.preloadedApps!.isNotEmpty) {
+      _apps = widget.preloadedApps!;
+      _loading = false;
+    } else {
+      _loadApps();
+    }
   }
 
   @override
@@ -72,6 +79,28 @@ class _InstalledAppPickerSheetState extends State<InstalledAppPickerSheet> {
     }
   }
 
+  Future<void> _pickApkFromStorage() async {
+    setState(() {
+      _extracting = true;
+      _error = null;
+    });
+    try {
+      final meta = await widget.pickerService.pickAndInspectApkFile();
+      if (!mounted) return;
+      if (meta == null) {
+        setState(() => _extracting = false);
+        return;
+      }
+      Navigator.of(context).pop(meta);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _extracting = false;
+        _error = 'Failed inspecting .apk file: $e';
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final query = _searchCtrl.text.trim().toLowerCase();
@@ -84,7 +113,7 @@ class _InstalledAppPickerSheetState extends State<InstalledAppPickerSheet> {
             .toList();
 
     return Container(
-      height: MediaQuery.of(context).size.height * 0.78,
+      height: MediaQuery.of(context).size.height * 0.82,
       decoration: const BoxDecoration(
         color: StudioColors.navyBg,
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
@@ -106,15 +135,20 @@ class _InstalledAppPickerSheetState extends State<InstalledAppPickerSheet> {
               children: [
                 const Icon(Icons.apps_rounded, color: StudioColors.emerald),
                 const SizedBox(width: 8),
-                const Expanded(
+                Expanded(
                   child: Text(
-                    '📦 Pick Installed App to Clone',
-                    style: TextStyle(
+                    '📦 Installed Apps (${_apps.length})',
+                    style: const TextStyle(
                       color: StudioColors.textPrimary,
                       fontWeight: FontWeight.w800,
                       fontSize: 16,
                     ),
                   ),
+                ),
+                FilledButton.tonalIcon(
+                  onPressed: _extracting ? null : _pickApkFromStorage,
+                  icon: const Icon(Icons.folder_open_rounded, size: 16),
+                  label: const Text('📂 Pick APK', style: TextStyle(fontSize: 12)),
                 ),
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(),
@@ -131,8 +165,8 @@ class _InstalledAppPickerSheetState extends State<InstalledAppPickerSheet> {
               style: const TextStyle(color: StudioColors.textPrimary, fontSize: 13),
               decoration: InputDecoration(
                 isDense: true,
-                hintText: 'Search installed apps or package ID...',
-                hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 12.5),
+                hintText: 'Search installed, Play Store, or sideloaded APK apps...',
+                hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 12),
                 prefixIcon: const Icon(Icons.search_rounded, color: StudioColors.cyan, size: 19),
                 filled: true,
                 fillColor: StudioColors.glassSurface,
@@ -170,7 +204,8 @@ class _InstalledAppPickerSheetState extends State<InstalledAppPickerSheet> {
                 : filtered.isEmpty
                     ? const Center(
                         child: Text(
-                          'No matching user-installed apps found.',
+                          'No matching installed apps found. Use 📂 Pick APK above to load any .apk file!',
+                          textAlign: TextAlign.center,
                           style: TextStyle(color: StudioColors.textMuted),
                         ),
                       )
@@ -194,15 +229,38 @@ class _InstalledAppPickerSheetState extends State<InstalledAppPickerSheet> {
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Text(
-                                          app.appName,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: StudioColors.textPrimary,
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 13.5,
-                                          ),
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                app.appName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: StudioColors.textPrimary,
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 13.5,
+                                                ),
+                                              ),
+                                            ),
+                                            if (app.isSideloaded)
+                                              Container(
+                                                margin: const EdgeInsets.only(left: 6),
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: StudioColors.emerald.withOpacity(0.18),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: const Text(
+                                                  'USER',
+                                                  style: TextStyle(
+                                                    color: Color(0xFF6EE7B7),
+                                                    fontSize: 9.5,
+                                                    fontWeight: FontWeight.w800,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
@@ -216,7 +274,7 @@ class _InstalledAppPickerSheetState extends State<InstalledAppPickerSheet> {
                                           ),
                                         ),
                                         Text(
-                                          'v${app.versionName} • ${app.sizeMb} MB',
+                                          'v${app.versionName}${app.sizeMb > 0 ? " • ${app.sizeMb} MB" : ""}',
                                           style: const TextStyle(
                                             color: StudioColors.textMuted,
                                             fontSize: 11,

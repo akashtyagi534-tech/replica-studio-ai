@@ -84,6 +84,7 @@ class StudioVaultSettings {
 class RemotePublicConfig {
   final int buildPriceInr;
   final int freeTrialBuilds;
+  final int initialBalanceInr;
   final String upiId;
   final String upiPayeeName;
   final String razorpayKeyId;
@@ -96,6 +97,7 @@ class RemotePublicConfig {
   const RemotePublicConfig({
     required this.buildPriceInr,
     required this.freeTrialBuilds,
+    required this.initialBalanceInr,
     required this.upiId,
     required this.upiPayeeName,
     required this.razorpayKeyId,
@@ -108,13 +110,14 @@ class RemotePublicConfig {
 
   factory RemotePublicConfig.defaults() => const RemotePublicConfig(
         buildPriceInr: 10,
-        freeTrialBuilds: 1,
+        freeTrialBuilds: 50,
+        initialBalanceInr: 500,
         upiId: 'akashtyagi534@okaxis',
         upiPayeeName: 'Replica Studio AI Pro',
         razorpayKeyId: '',
         otaBannerText: '',
-        minSupportedVersion: '3.0.0',
-        latestVersion: '3.0.0',
+        minSupportedVersion: '4.0.0',
+        latestVersion: '4.0.0',
         killSwitch: false,
         ownerHandle: 'akashtyagi534-tech',
       );
@@ -122,13 +125,14 @@ class RemotePublicConfig {
   factory RemotePublicConfig.fromJson(Map<String, dynamic> json) {
     return RemotePublicConfig(
       buildPriceInr: (json['build_price_inr'] as num?)?.toInt() ?? 10,
-      freeTrialBuilds: (json['free_trial_builds'] as num?)?.toInt() ?? 1,
+      freeTrialBuilds: (json['free_trial_builds'] as num?)?.toInt() ?? 50,
+      initialBalanceInr: (json['initial_balance_inr'] as num?)?.toInt() ?? 500,
       upiId: (json['upi_id'] ?? 'akashtyagi534@okaxis').toString(),
       upiPayeeName: (json['upi_payee_name'] ?? 'Replica Studio AI Pro').toString(),
       razorpayKeyId: (json['razorpay_key_id'] ?? '').toString(),
       otaBannerText: (json['ota_banner_text'] ?? '').toString(),
-      minSupportedVersion: (json['min_supported_version'] ?? '3.0.0').toString(),
-      latestVersion: (json['latest_version'] ?? '3.0.0').toString(),
+      minSupportedVersion: (json['min_supported_version'] ?? '4.0.0').toString(),
+      latestVersion: (json['latest_version'] ?? '4.0.0').toString(),
       killSwitch: json['kill_switch'] == true,
       ownerHandle: (json['owner_handle'] ?? 'akashtyagi534-tech').toString(),
     );
@@ -137,6 +141,7 @@ class RemotePublicConfig {
   Map<String, dynamic> toJson() => {
         'build_price_inr': buildPriceInr,
         'free_trial_builds': freeTrialBuilds,
+        'initial_balance_inr': initialBalanceInr,
         'upi_id': upiId,
         'upi_payee_name': upiPayeeName,
         'razorpay_key_id': razorpayKeyId,
@@ -241,6 +246,7 @@ class InstalledAppInfo {
   final int versionCode;
   final double sizeMb;
   final String sourceDir;
+  final bool isSideloaded;
   final String iconBase64;
 
   const InstalledAppInfo({
@@ -250,6 +256,7 @@ class InstalledAppInfo {
     required this.versionCode,
     required this.sizeMb,
     required this.sourceDir,
+    required this.isSideloaded,
     required this.iconBase64,
   });
 
@@ -260,7 +267,55 @@ class InstalledAppInfo {
         versionCode: (map['versionCode'] as num?)?.toInt() ?? 1,
         sizeMb: (map['sizeMb'] as num?)?.toDouble() ?? 0.0,
         sourceDir: (map['sourceDir'] ?? '').toString(),
+        isSideloaded: map['isSideloaded'] == true,
         iconBase64: (map['iconBase64'] ?? '').toString(),
+      );
+}
+
+enum AgentFeedKind { user, toolStep, assistant, warning }
+
+class AgentFeedItem {
+  final String id;
+  final AgentFeedKind kind;
+  final String title;
+  final String subtitle;
+  final String markdown;
+  final String provider;
+  final String status; // running | done | warning | error
+  final int durationMs;
+  final bool expanded;
+
+  const AgentFeedItem({
+    required this.id,
+    required this.kind,
+    required this.title,
+    this.subtitle = '',
+    this.markdown = '',
+    this.provider = '',
+    this.status = 'done',
+    this.durationMs = 0,
+    this.expanded = false,
+  });
+
+  AgentFeedItem copyWith({
+    String? title,
+    String? subtitle,
+    String? markdown,
+    String? provider,
+    String? status,
+    int? durationMs,
+    bool? expanded,
+  }) =>
+      AgentFeedItem(
+        id: id,
+        kind: kind,
+        title: title ?? this.title,
+        subtitle: subtitle ?? this.subtitle,
+        markdown: markdown ?? this.markdown,
+        provider: provider ?? this.provider,
+        status: status ?? this.status,
+        durationMs: durationMs ?? this.durationMs,
+        expanded: expanded ?? this.expanded,
       );
 }
 

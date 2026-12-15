@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -13,6 +14,7 @@ import 'services/direct_studio_engine.dart';
 import 'services/vault_storage.dart';
 import 'services/wallet_service.dart';
 import 'widgets/admin_panel_sheet.dart';
+import 'widgets/agent_feed_workspace.dart';
 import 'widgets/code_viewer.dart';
 import 'widgets/glass_widgets.dart';
 import 'widgets/installed_app_picker.dart';
@@ -67,16 +69,17 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   final _appPickerService = AppPickerService();
   final _targetCtrl = TextEditingController();
   final _repoCtrl = TextEditingController(text: 'pulse-craft-app');
+  final _chatCtrl = TextEditingController();
   final SpeechToText _speech = SpeechToText();
 
   late TabController _tabController;
   StudioVaultSettings _settings = StudioVaultSettings.defaults();
-  BackendHealthStatus _health = BackendHealthStatus.offline('Standalone BYOK');
+  BackendHealthStatus _health = BackendHealthStatus.offline('Direct Studio');
   RemotePublicConfig _remoteConfig = RemotePublicConfig.defaults();
   WalletState _wallet = const WalletState(
     userId: 'default_device',
-    balanceInr: 0,
-    freeTrialsLeft: 1,
+    balanceInr: 500,
+    freeTrialsLeft: 0,
     totalBuilds: 0,
     buildPriceInr: 10,
     redeemedCodes: [],
@@ -85,28 +88,28 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   );
 
   List<SkillStageSpec> _skills = kDefault11Stages;
-  String _otaVersion = '3.0.0';
+  String _otaVersion = '4.0.0';
 
   String? _projectId;
   String _selectedPlatform = 'web_fullstack';
-  int _activeStageNum = 1;
-  int _runningStageNum = 0;
   bool _runningAll = false;
+  bool _chatSending = false;
   int _agentCompletedCount = 0;
   String _agentStatusLabel = '';
-  bool _runningRecon = false;
   bool _pushingGitHub = false;
   bool _exportingZip = false;
-  bool _listening = false;
+  bool _listeningTarget = false;
+  bool _listeningChat = false;
   int _previewReloadToken = 0;
+  bool _loadingApps = false;
+  bool _extractingApk = false;
 
+  List<InstalledAppInfo> _installedApps = [];
   ApkExtractedMetadata? _extractedApkMeta;
-  Map<String, dynamic> _directReconContext = {};
-  final Map<int, StageExecutionResult> _stageResults = {};
+  final List<AgentFeedItem> _agentFeed = [];
   List<GeneratedFileItem> _files = [];
   String? _selectedFilePath;
   String _selectedPreviewPath = 'web/index.html';
-  Map<String, dynamic> _latestAudits = {};
 
   @override
   void initState() {
@@ -120,6 +123,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     _tabController.dispose();
     _targetCtrl.dispose();
     _repoCtrl.dispose();
+    _chatCtrl.dispose();
     super.dispose();
   }
 
@@ -140,9 +144,25 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         }
       });
     } catch (_) {
-      // Ignore vault/storage startup issues in headless widget tests.
+      // Headless widget tests may not mount full platform channels.
     }
     await _refreshHealthAndConfig();
+    _loadInstalledAppsQuickStrip();
+  }
+
+  Future<void> _loadInstalledAppsQuickStrip() async {
+    if (kIsWeb) return;
+    setState(() => _loadingApps = true);
+    try {
+      final apps = await _appPickerService.getInstalledApps();
+      if (!mounted) return;
+      setState(() {
+        _installedApps = apps;
+        _loadingApps = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingApps = false);
+    }
   }
 
   Future<void> _refreshHealthAndConfig() async {
@@ -184,54 +204,113 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
   }
 
-  Future<void> _toggleVoicePrompt() async {
-    if (_listening) {
+  Future<void> _toggleMic({required bool forChat}) async {
+    final currentlyListening = forChat ? _listeningChat : _listeningTarget;
+    if (currentlyListening) {
       await _speech.stop();
-      setState(() => _listening = false);
+      setState(() {
+        _listeningTarget = false;
+        _listeningChat = false;
+      });
       return;
     }
     try {
       final available = await _speech.initialize(
         onStatus: (status) {
           if (status == 'done' || status == 'notListening') {
-            if (mounted) setState(() => _listening = false);
+            if (mounted) {
+              setState(() {
+                _listeningTarget = false;
+                _listeningChat = false;
+              });
+            }
           }
         },
         onError: (_) {
-          if (mounted) setState(() => _listening = false);
+          if (mounted) {
+            setState(() {
+              _listeningTarget = false;
+              _listeningChat = false;
+            });
+          }
         },
       );
       if (!available) {
         _toast('Microphone speech recognition unavailable on this device.', isError: true);
         return;
       }
-      setState(() => _listening = true);
+      setState(() {
+        _listeningChat = forChat;
+        _listeningTarget = !forChat;
+      });
       await _speech.listen(
         onResult: (result) {
           setState(() {
-            _targetCtrl.text = result.recognizedWords;
+            if (forChat) {
+              _chatCtrl.text = result.recognizedWords;
+            } else {
+              _targetCtrl.text = result.recognizedWords;
+              if (result.finalResult) _autoSuggestRepoName(result.recognizedWords);
+            }
             if (result.finalResult) {
-              _listening = false;
-              _autoSuggestRepoName(result.recognizedWords);
+              _listeningTarget = false;
+              _listeningChat = false;
             }
           });
         },
       );
     } catch (e) {
-      setState(() => _listening = false);
+      setState(() {
+        _listeningTarget = false;
+        _listeningChat = false;
+      });
       _toast('Voice capture error: $e', isError: true);
     }
   }
 
-  Future<void> _openInstalledAppPicker() async {
+  Future<void> _selectInstalledAppAndRun(InstalledAppInfo app) async {
+    if (_runningAll || _extractingApk) return;
+    setState(() => _extractingApk = true);
+    try {
+      final meta = await _appPickerService.extractApkMetadata(app.packageName);
+      if (!mounted) return;
+      await _launchBuildFromMetadata(meta);
+    } catch (e) {
+      _toast('Failed inspecting ${app.appName}: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _extractingApk = false);
+    }
+  }
+
+  Future<void> _pickApkFileAndRun() async {
+    if (_runningAll || _extractingApk) return;
+    setState(() => _extractingApk = true);
+    try {
+      final meta = await _appPickerService.pickAndInspectApkFile();
+      if (!mounted || meta == null) return;
+      await _launchBuildFromMetadata(meta);
+    } catch (e) {
+      _toast('Failed picking .apk file: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _extractingApk = false);
+    }
+  }
+
+  Future<void> _openInstalledAppPickerModal() async {
     final meta = await showModalBottomSheet<ApkExtractedMetadata>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => InstalledAppPickerSheet(pickerService: _appPickerService),
+      builder: (_) => InstalledAppPickerSheet(
+        pickerService: _appPickerService,
+        preloadedApps: _installedApps,
+      ),
     );
     if (meta == null || !mounted) return;
+    await _launchBuildFromMetadata(meta);
+  }
 
+  Future<void> _launchBuildFromMetadata(ApkExtractedMetadata meta) async {
     final slug = meta.appName
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
@@ -241,9 +320,8 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       _selectedPlatform = 'flutter_android';
       _targetCtrl.text = meta.reconSummary;
       _repoCtrl.text = slug.isEmpty ? 'clean-app-rebuild' : '$slug-pro';
+      _tabController.animateTo(0);
     });
-
-    _toast('Extracted ${meta.appName} (${meta.activities.length} activities, ${meta.endpoints.length} endpoints). Starting 11-stage agent...');
     await _runFull11StagePipeline(apkMeta: meta);
   }
 
@@ -309,125 +387,27 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     return (targetUrl: '', appIdea: raw);
   }
 
-  Future<void> _runReconOnly() async {
-    if (_targetCtrl.text.trim().isEmpty) {
-      _toast('Enter a target URL, app idea, or pick an installed app first.', isError: true);
-      return;
-    }
-    final parsed = _parseTargetInput();
-    setState(() => _runningRecon = true);
-    try {
-      if (_health.online && _settings.hasBackendUrl) {
-        final res = await _api.runRecon(
-          backendUrl: _settings.backendUrl,
-          targetUrl: parsed.targetUrl,
-          appIdea: parsed.appIdea,
-          repoName: _repoCtrl.text.trim(),
-          platform: _selectedPlatform,
-          projectId: _projectId,
-        );
-        _applyProjectPayload(res['project'] as Map<String, dynamic>?);
-        _toast('Backend Target Recon captured!');
-      } else {
-        final ctx = await _directEngine.extractTargetContext(
-          targetUrl: parsed.targetUrl,
-          appIdea: parsed.appIdea,
-          apkMeta: _extractedApkMeta,
-        );
-        if (!mounted) return;
-        setState(() => _directReconContext = ctx);
-        _toast('Direct Phone Recon captured for ${ctx['target_name']}!');
-      }
-    } catch (e) {
-      _toast('Recon error: $e', isError: true);
-    } finally {
-      if (mounted) setState(() => _runningRecon = false);
-    }
-  }
-
-  Future<void> _runSingleStage(int stageNum) async {
-    if (_targetCtrl.text.trim().isEmpty && _projectId == null) {
-      _toast('Enter a target URL, app idea, or pick an installed app first.', isError: true);
-      return;
-    }
-    final parsed = _parseTargetInput();
-    setState(() {
-      _activeStageNum = stageNum;
-      _runningStageNum = stageNum;
-    });
-    try {
-      if (_health.online && _settings.hasBackendUrl) {
-        final res = await _api.runStage(
-          backendUrl: _settings.backendUrl,
-          stageNumber: stageNum,
-          vault: _settings,
-          projectId: _projectId,
-          targetUrl: parsed.targetUrl,
-          appIdea: parsed.appIdea,
-          repoName: _repoCtrl.text.trim(),
-          platform: _selectedPlatform,
-          files: _files,
-        );
-        _applyProjectPayload(res['project'] as Map<String, dynamic>?);
-        setState(() {
-          _latestAudits = (res['audits'] as Map<String, dynamic>?) ?? _latestAudits;
-          _previewReloadToken++;
-        });
-        _toast('Stage $stageNum completed via ${res['provider_used']}');
-      } else {
-        if (_directReconContext.isEmpty) {
-          _directReconContext = await _directEngine.extractTargetContext(
-            targetUrl: parsed.targetUrl,
-            appIdea: parsed.appIdea,
-            apkMeta: _extractedApkMeta,
-          );
-        }
-        final spec = _skills.firstWhere((s) => s.number == stageNum, orElse: () => _skills.first);
-        final res = await _directEngine.runSingleStageDirect(
-          stageSpec: spec,
-          vault: _settings,
-          targetUrl: parsed.targetUrl,
-          appIdea: parsed.appIdea,
-          repoName: _repoCtrl.text.trim(),
-          platform: _selectedPlatform,
-          reconContext: _directReconContext,
-          priorStages: _stageResults,
-          currentFiles: _files,
-          onFilesUpdated: (updatedFiles, audits) {
-            if (!mounted) return;
-            setState(() {
-              _files = updatedFiles;
-              _latestAudits = audits;
-              _syncSelectedPaths();
-            });
-          },
-        );
-        if (!mounted) return;
-        setState(() {
-          _stageResults[stageNum] = res;
-          _previewReloadToken++;
-        });
-        _toast('Stage $stageNum complete via ${res.providerUsed}');
-      }
-    } catch (e) {
-      _toast('Stage $stageNum failed: $e', isError: true);
-    } finally {
-      if (mounted) setState(() => _runningStageNum = 0);
+  void _appendOrUpdateFeedItem(AgentFeedItem item) {
+    final idx = _agentFeed.indexWhere((e) => e.id == item.id);
+    if (idx >= 0) {
+      _agentFeed[idx] = item;
+    } else {
+      _agentFeed.add(item);
     }
   }
 
   Future<void> _runFull11StagePipeline({ApkExtractedMetadata? apkMeta}) async {
     if (_remoteConfig.killSwitch) {
-      _toast('App updates paused by Owner OTA Kill Switch. Check Admin Console or Update APK.', isError: true);
+      _toast('App updates paused by Owner OTA Kill Switch.', isError: true);
       return;
     }
     if (_targetCtrl.text.trim().isEmpty) {
-      _toast('Enter a target URL, describe your app idea, or pick an installed app.', isError: true);
+      _toast('Enter a URL, describe your app idea, or pick an installed app / APK.', isError: true);
       return;
     }
     if (!_wallet.canBuild) {
       _toast(
-        'Free trial used! Add ₹50+ via UPI QR or redeem a code (₹${_remoteConfig.buildPriceInr}/build).',
+        'Insufficient build credits. Add money via UPI QR or redeem a code (₹${_remoteConfig.buildPriceInr}/build).',
         isError: true,
       );
       _openWalletSheet();
@@ -435,14 +415,40 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
 
     final parsed = _parseTargetInput();
+    final runTag = DateTime.now().millisecondsSinceEpoch;
+    final usedApk = apkMeta ?? _extractedApkMeta;
+
     setState(() {
       _runningAll = true;
-      _activeStageNum = 1;
       _agentCompletedCount = 0;
-      _agentStatusLabel = 'Initializing 11-stage autonomous agent...';
+      _agentStatusLabel = 'Starting 11-stage autonomous factory...';
+      _tabController.animateTo(0);
+      _appendOrUpdateFeedItem(
+        AgentFeedItem(
+          id: 'user_$runTag',
+          kind: AgentFeedKind.user,
+          title: usedApk != null
+              ? '📦 Clone & Upgrade ${usedApk.appName} (${usedApk.packageName})\n${usedApk.activities.length} activities • ${usedApk.endpoints.length} endpoints'
+              : _targetCtrl.text.trim(),
+        ),
+      );
+      if (usedApk != null) {
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: 'apk_$runTag',
+            kind: AgentFeedKind.toolStep,
+            title: '📦 APK Extractor — ${usedApk.appName} v${usedApk.versionName}',
+            subtitle:
+                '${usedApk.activities.length} activities • ${usedApk.permissions.length} permissions • ${usedApk.endpoints.length} endpoints',
+            markdown: usedApk.reconSummary,
+            status: 'done',
+          ),
+        );
+      }
     });
 
     try {
+      var finalProvider = 'on_device_synthesizer';
       if (_health.online && _settings.hasBackendUrl) {
         setState(() => _agentStatusLabel = 'Executing 11 stages via Railway Server...');
         final res = await _api.runFullPipeline(
@@ -455,9 +461,29 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           platform: _selectedPlatform,
         );
         _applyProjectPayload(res['project'] as Map<String, dynamic>?);
+        final stageList = (res['stage_results'] as List?) ?? const [];
         setState(() {
-          _latestAudits = (res['audits'] as Map<String, dynamic>?) ?? {};
-          _activeStageNum = 11;
+          for (final s in stageList.whereType<Map<String, dynamic>>()) {
+            final numStage = (s['stage_number'] as num?)?.toInt() ?? 1;
+            final title = (s['stage_title'] ?? 'Stage $numStage').toString();
+            final summary = (s['summary'] ?? '').toString();
+            final md = (s['markdown_output'] ?? summary).toString();
+            final prov = (s['provider_used'] ?? 'railway').toString();
+            final dur = (s['duration_ms'] as num?)?.toInt() ?? 0;
+            finalProvider = prov;
+            _appendOrUpdateFeedItem(
+              AgentFeedItem(
+                id: 'stage_${runTag}_$numStage',
+                kind: AgentFeedKind.toolStep,
+                title: '✅ Stage $numStage/11 ${_shortStageName(title)}',
+                subtitle: summary,
+                markdown: md,
+                provider: prov,
+                status: 'done',
+                durationMs: dur,
+              ),
+            );
+          }
           _agentCompletedCount = 11;
           _previewReloadToken++;
         });
@@ -469,17 +495,28 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           appIdea: parsed.appIdea,
           repoName: _repoCtrl.text.trim(),
           platform: _selectedPlatform,
-          apkMeta: apkMeta ?? _extractedApkMeta,
+          apkMeta: usedApk,
           onStageComplete: (stageNum, spec, result, files, audits) {
             if (!mounted) return;
+            finalProvider = result.providerUsed;
+            final warn = (audits['sweep'] is Map && (audits['sweep'] as Map)['clean'] == false);
             setState(() {
-              _stageResults[stageNum] = result;
               _files = files;
-              _latestAudits = audits;
-              _activeStageNum = stageNum;
               _agentCompletedCount = stageNum;
               _agentStatusLabel = '${spec.title} complete via ${result.providerUsed}';
               _syncSelectedPaths();
+              _appendOrUpdateFeedItem(
+                AgentFeedItem(
+                  id: 'stage_${runTag}_$stageNum',
+                  kind: warn ? AgentFeedKind.warning : AgentFeedKind.toolStep,
+                  title: '${warn ? "⚠️" : "✅"} Stage $stageNum/11 ${spec.shortLabel} — ${files.length} files',
+                  subtitle: result.summary,
+                  markdown: result.markdownOutput,
+                  provider: result.providerUsed,
+                  status: warn ? 'warning' : 'done',
+                  durationMs: result.durationMs,
+                ),
+              );
               if (stageNum == 4 || stageNum == 10 || stageNum == 11) {
                 _previewReloadToken++;
               }
@@ -489,23 +526,172 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         if (mounted) {
           setState(() {
             _files = directRes.files;
-            _latestAudits = directRes.audits;
             _previewReloadToken++;
           });
         }
       }
 
-      // Deduct free trial or ₹10 build credit upon successful completion
       final chargedWallet = await _walletService.chargeForBuild(backendUrl: _settings.backendUrl);
       if (!mounted) return;
-      setState(() => _wallet = chargedWallet);
-      _toast(
-        'All 11 stages complete! ${_files.length} files generated. Builds left: ${chargedWallet.buildsLeft}.',
-      );
+      setState(() {
+        _wallet = chargedWallet;
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: 'reply_$runTag',
+            kind: AgentFeedKind.assistant,
+            title: 'Build Complete (${_files.length} files ready)',
+            provider: finalProvider,
+            markdown: 'Completed all **11 Replica stages** cleanly for `${_repoCtrl.text.trim()}`.\n'
+                '- **Files Generated:** `${_files.length}` (open **Files** tab to inspect/edit)\n'
+                '- **Live UI Ready:** Open **Live Preview** tab to interact with the generated app\n'
+                '- **Ship Next:** Tap **Push Full Project to My GitHub** or send a follow-up edit below!',
+            expanded: true,
+          ),
+        );
+      });
     } catch (e) {
+      if (mounted) {
+        setState(() {
+          _appendOrUpdateFeedItem(
+            AgentFeedItem(
+              id: 'err_$runTag',
+              kind: AgentFeedKind.warning,
+              title: '⚠️ Build Interrupted',
+              subtitle: e.toString(),
+              status: 'warning',
+            ),
+          );
+        });
+      }
       _toast('Pipeline error: $e', isError: true);
     } finally {
       if (mounted) setState(() => _runningAll = false);
+    }
+  }
+
+  String _shortStageName(String raw) => raw.replaceFirst(RegExp(r'^\d+\.\s*'), '');
+
+  Future<void> _sendBottomChatMessage([String? presetMessage]) async {
+    final msg = (presetMessage ?? _chatCtrl.text).trim();
+    if (msg.isEmpty || _runningAll || _chatSending) return;
+
+    if (presetMessage == null) _chatCtrl.clear();
+
+    // If no project exists yet, treat bottom message as a brand-new 11-stage app build prompt!
+    if (_files.isEmpty) {
+      _targetCtrl.text = msg;
+      _autoSuggestRepoName(msg);
+      await _runFull11StagePipeline();
+      return;
+    }
+
+    final turnId = DateTime.now().millisecondsSinceEpoch;
+    setState(() {
+      _chatSending = true;
+      _tabController.animateTo(0);
+      _appendOrUpdateFeedItem(
+        AgentFeedItem(
+          id: 'chat_u_$turnId',
+          kind: AgentFeedKind.user,
+          title: msg,
+        ),
+      );
+      _appendOrUpdateFeedItem(
+        AgentFeedItem(
+          id: 'chat_t_$turnId',
+          kind: AgentFeedKind.toolStep,
+          title: 'Applying follow-up changes to project files...',
+          status: 'running',
+        ),
+      );
+    });
+
+    try {
+      String reply;
+      List<String> actions;
+      String provider;
+      int durationMs;
+
+      if (_health.online && _settings.hasBackendUrl) {
+        final res = await _api.sendAgentChat(
+          backendUrl: _settings.backendUrl,
+          message: msg,
+          vault: _settings,
+          projectId: _projectId,
+          files: _files,
+        );
+        reply = (res['reply'] ?? 'Updated project files.').toString();
+        actions = ((res['tool_actions'] as List?) ?? const []).map((e) => e.toString()).toList();
+        provider = (res['provider_used'] ?? 'railway').toString();
+        durationMs = (res['duration_ms'] as num?)?.toInt() ?? 0;
+
+        final updatedList = ((res['updated_files'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(GeneratedFileItem.fromJson)
+            .toList();
+        if (updatedList.isNotEmpty) {
+          final merged = <String, GeneratedFileItem>{for (final f in _files) f.path: f};
+          for (final u in updatedList) {
+            merged[u.path] = u;
+          }
+          _files = merged.values.toList()..sort((a, b) => a.path.compareTo(b.path));
+        }
+      } else {
+        final res = await _directEngine.runFollowUpAgentChat(
+          message: msg,
+          vault: _settings,
+          currentFiles: _files,
+        );
+        reply = res.reply;
+        actions = res.toolActions;
+        provider = res.providerUsed;
+        durationMs = res.durationMs;
+        _files = res.updatedFiles;
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _syncSelectedPaths();
+        _previewReloadToken++;
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: 'chat_t_$turnId',
+            kind: AgentFeedKind.toolStep,
+            title: '✅ ${actions.isNotEmpty ? actions.first : "Updated project workspace"}',
+            subtitle: actions.join(' • '),
+            markdown: actions.map((a) => '- $a').join('\n'),
+            provider: provider,
+            status: 'done',
+            durationMs: durationMs,
+          ),
+        );
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: 'chat_a_$turnId',
+            kind: AgentFeedKind.assistant,
+            title: 'Replica Agent',
+            provider: provider,
+            markdown: reply,
+            expanded: true,
+          ),
+        );
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _appendOrUpdateFeedItem(
+            AgentFeedItem(
+              id: 'chat_t_$turnId',
+              kind: AgentFeedKind.warning,
+              title: '⚠️ Follow-up edit error',
+              subtitle: e.toString(),
+              status: 'warning',
+            ),
+          );
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _chatSending = false);
     }
   }
 
@@ -523,13 +709,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   void _applyProjectPayload(Map<String, dynamic>? proj) {
     if (proj == null) return;
-    final stagesRaw = (proj['stages'] as List?) ?? const [];
     final filesRaw = (proj['files'] as List?) ?? const [];
-    final parsedStages = <int, StageExecutionResult>{};
-    for (final s in stagesRaw.whereType<Map<String, dynamic>>()) {
-      final item = StageExecutionResult.fromJson(s);
-      parsedStages[item.stageNumber] = item;
-    }
     final parsedFiles = filesRaw
         .whereType<Map<String, dynamic>>()
         .map(GeneratedFileItem.fromJson)
@@ -540,9 +720,6 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       if ((proj['repo_name'] ?? '').toString().isNotEmpty) {
         _repoCtrl.text = proj['repo_name'].toString();
       }
-      _stageResults
-        ..clear()
-        ..addAll(parsedStages);
       _files = parsedFiles;
       _syncSelectedPaths();
     });
@@ -576,7 +753,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   Future<void> _pushToGitHub() async {
     if (_files.isEmpty) {
-      _toast('Run the pipeline first so there are project files to push.', isError: true);
+      _toast('Build an app first so there are project files to push.', isError: true);
       return;
     }
     if (_settings.githubToken.trim().isEmpty) {
@@ -599,7 +776,6 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           files: _files,
         );
       } else {
-        // Direct phone-to-GitHub push (₹0 server cost)
         res = await _directEngine.pushProjectDirectToGitHub(
           token: _settings.githubToken,
           owner: _settings.githubOwner,
@@ -683,7 +859,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   Future<void> _downloadZip() async {
     if (_files.isEmpty) {
-      _toast('Generate project files before exporting a ZIP.', isError: true);
+      _toast('Build an app before exporting a ZIP.', isError: true);
       return;
     }
     setState(() => _exportingZip = true);
@@ -735,7 +911,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 <body style="margin:0;background:#0b1020;color:#94a3b8;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:24px;">
   <div>
     <h2 style="color:#10b981;margin-bottom:8px;">Replica Studio AI Pro Live Preview</h2>
-    <p>Run Stage 4 (Build) or the Full 11-Stage Pipeline to preview your generated HTML/Web app here.</p>
+    <p>Tap BUILD & CLONE APP (ALL 11 STAGES) or pick an installed app to preview your interactive app here.</p>
   </div>
 </body>
 </html>
@@ -754,12 +930,6 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   @override
   Widget build(BuildContext context) {
-    final activeSpec = _skills.firstWhere(
-      (s) => s.number == _activeStageNum,
-      orElse: () => _skills.first,
-    );
-    final activeResult = _stageResults[_activeStageNum];
-
     return Scaffold(
       key: _scaffoldKey,
       endDrawer: VaultSettingsDrawer(
@@ -797,13 +967,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         child: Column(
                           children: [
-                            _buildCommandBar(),
-                            if (_runningAll) ...[
-                              const SizedBox(height: 8),
-                              _buildAutonomousAgentCard(),
-                            ],
-                            const SizedBox(height: 8),
-                            _buildStagePillBar(),
+                            _buildCommandCard(),
                             const SizedBox(height: 8),
                             _buildWorkspaceTabs(),
                             const SizedBox(height: 8),
@@ -817,7 +981,27 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                     child: TabBarView(
                       controller: _tabController,
                       children: [
-                        _buildStageOutputTab(activeSpec, activeResult),
+                        AgentFeedWorkspace(
+                          feedItems: _agentFeed,
+                          isRunning: _runningAll,
+                          completedStages: _agentCompletedCount,
+                          totalStages: _skills.length,
+                          activeStatusLabel: _agentStatusLabel,
+                          onToggleExpanded: (id) {
+                            setState(() {
+                              final idx = _agentFeed.indexWhere((e) => e.id == id);
+                              if (idx >= 0) {
+                                _agentFeed[idx] =
+                                    _agentFeed[idx].copyWith(expanded: !_agentFeed[idx].expanded);
+                              }
+                            });
+                          },
+                          onQuickPrompt: (prompt) {
+                            _targetCtrl.text = prompt;
+                            _autoSuggestRepoName(prompt);
+                            _runFull11StagePipeline();
+                          },
+                        ),
                         CodeTreeEditorWorkspace(
                           files: _files,
                           selectedPath: _selectedFilePath,
@@ -830,6 +1014,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                   ),
                 ),
               ),
+              _buildBottomChatComposer(),
               _buildBottomExecutiveBar(),
             ],
           ),
@@ -841,10 +1026,8 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   Widget _buildTopHeader() {
     final statusText = _health.online
         ? '🟢 Railway Connected'
-        : (_settings.configuredKeyCount > 0 ? '🟢 Direct AI Ready' : '🟡 Direct Studio');
-    final statusColor = _health.online || _settings.configuredKeyCount > 0
-        ? StudioColors.emerald
-        : StudioColors.warning;
+        : (_settings.configuredKeyCount > 0 ? '🟢 Direct AI Ready' : '🟢 Direct Studio');
+    const statusColor = StudioColors.emerald;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
@@ -864,7 +1047,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               ),
               child: Text(
                 statusText,
-                style: TextStyle(
+                style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
                   color: statusColor,
@@ -874,7 +1057,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           ),
           const SizedBox(width: 6),
           IconButton(
-            tooltip: 'BYOK & Backend Vault',
+            tooltip: 'Settings & BYOK Vault',
             style: IconButton.styleFrom(
               backgroundColor: StudioColors.glassSurface,
               side: BorderSide(color: Colors.white.withOpacity(0.12)),
@@ -985,68 +1168,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     );
   }
 
-  Widget _buildAutonomousAgentCard() {
-    final progress = (_agentCompletedCount / _skills.length).clamp(0.05, 1.0);
-    return GlassCard(
-      padding: const EdgeInsets.all(10),
-      borderColor: StudioColors.cyan.withOpacity(0.5),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.cyan),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'AntiGem Autonomous Agent • Stage $_agentCompletedCount/${_skills.length}',
-                  style: const TextStyle(
-                    color: StudioColors.cyan,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-              Text(
-                '${(progress * 100).round()}%',
-                style: const TextStyle(
-                  color: StudioColors.emerald,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 6,
-              color: StudioColors.emerald,
-              backgroundColor: Colors.white10,
-            ),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            _agentStatusLabel,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: StudioColors.textMuted, fontSize: 11.5),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCommandBar() {
+  Widget _buildCommandCard() {
     return GlassCard(
       padding: const EdgeInsets.all(12),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
@@ -1057,7 +1183,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                   style: const TextStyle(fontSize: 13.5, color: StudioColors.textPrimary),
                   decoration: InputDecoration(
                     isDense: true,
-                    hintText: 'Target URL, App Idea, or Pick Installed App...',
+                    hintText: 'Target URL, App Idea, or tap an App below...',
                     hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 12.5),
                     prefixIcon: const Icon(Icons.travel_explore_rounded, color: StudioColors.cyan, size: 19),
                     filled: true,
@@ -1077,47 +1203,29 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               Tooltip(
                 message: 'Voice-to-App Prompt',
                 child: InkWell(
-                  onTap: _toggleVoicePrompt,
+                  onTap: () => _toggleMic(forChat: false),
                   borderRadius: BorderRadius.circular(12),
                   child: Container(
                     width: 44,
                     height: 44,
                     decoration: BoxDecoration(
-                      color: _listening
+                      color: _listeningTarget
                           ? StudioColors.danger.withOpacity(0.22)
                           : StudioColors.cyan.withOpacity(0.14),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        color: _listening ? StudioColors.danger : StudioColors.cyan.withOpacity(0.45),
+                        color: _listeningTarget ? StudioColors.danger : StudioColors.cyan.withOpacity(0.45),
                       ),
                     ),
                     child: Icon(
-                      _listening ? Icons.mic_rounded : Icons.mic_none_rounded,
-                      color: _listening ? StudioColors.danger : StudioColors.cyan,
+                      _listeningTarget ? Icons.mic_rounded : Icons.mic_none_rounded,
+                      color: _listeningTarget ? StudioColors.danger : StudioColors.cyan,
                     ),
                   ),
                 ),
               ),
             ],
           ),
-          if (_extractedApkMeta != null) ...[
-            const SizedBox(height: 6),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: StudioColors.cyan.withOpacity(0.12),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: StudioColors.cyan.withOpacity(0.35)),
-              ),
-              child: Text(
-                '📦 APK: ${_extractedApkMeta!.packageName} • ${_extractedApkMeta!.activities.length} activities • ${_extractedApkMeta!.endpoints.length} endpoints',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: StudioColors.cyan, fontSize: 11, fontFamily: 'monospace'),
-              ),
-            ),
-          ],
           const SizedBox(height: 8),
           Row(
             children: [
@@ -1175,46 +1283,135 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
+          // Inline horizontal "Your Installed Apps" quick-strip + Pick APK
           Row(
             children: [
-              Expanded(
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: StudioColors.emerald,
-                    side: BorderSide(color: StudioColors.emerald.withOpacity(0.45)),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  onPressed: _runningAll ? null : _openInstalledAppPicker,
-                  child: const Text(
-                    '📦 Pick Installed App',
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+              const Expanded(
+                child: Text(
+                  '📱 Your Installed Apps',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: StudioColors.cyan,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: StudioColors.cyan,
-                  side: BorderSide(color: StudioColors.cyan.withOpacity(0.45)),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: _runningAll || _extractingApk ? null : _pickApkFileAndRun,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: StudioColors.cyan.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: StudioColors.cyan.withOpacity(0.4)),
+                  ),
+                  child: const Text(
+                    '📂 Pick APK',
+                    style: TextStyle(color: StudioColors.cyan, fontSize: 11, fontWeight: FontWeight.w700),
+                  ),
                 ),
-                onPressed: _runningRecon || _runningAll ? null : _runReconOnly,
-                icon: _runningRecon
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.radar_rounded, size: 16),
-                label: const Text('Recon', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+              ),
+              const SizedBox(width: 6),
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: _runningAll || _extractingApk ? null : _openInstalledAppPickerModal,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: StudioColors.emerald.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: StudioColors.emerald.withOpacity(0.4)),
+                  ),
+                  child: Text(
+                    '📦 All (${_installedApps.length})',
+                    style: const TextStyle(
+                      color: Color(0xFF6EE7B7),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 7),
+          SizedBox(
+            height: 62,
+            child: _loadingApps
+                ? const Center(
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.cyan),
+                    ),
+                  )
+                : _installedApps.isEmpty
+                    ? ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          _quickStripActionTile(
+                            icon: Icons.apps_rounded,
+                            label: 'Browse Installed Apps',
+                            onTap: _openInstalledAppPickerModal,
+                          ),
+                          const SizedBox(width: 8),
+                          _quickStripActionTile(
+                            icon: Icons.folder_open_rounded,
+                            label: 'Pick .APK File',
+                            onTap: _pickApkFileAndRun,
+                          ),
+                        ],
+                      )
+                    : ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _installedApps.length.clamp(0, 18),
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (_, idx) {
+                          final app = _installedApps[idx];
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: _runningAll || _extractingApk
+                                ? null
+                                : () => _selectInstalledAppAndRun(app),
+                            child: Container(
+                              width: 68,
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF090E1C),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: Colors.white.withOpacity(0.10)),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  _miniAppIcon(app.iconBase64),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    app.appName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: StudioColors.textPrimary,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+          ),
+          if (_extractingApk) ...[
+            const SizedBox(height: 6),
+            const LinearProgressIndicator(color: StudioColors.emerald, backgroundColor: Colors.white10),
+          ],
+          const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
             child: DecoratedBox(
@@ -1236,17 +1433,17 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                   backgroundColor: Colors.transparent,
                   shadowColor: Colors.transparent,
                   foregroundColor: const Color(0xFF042F2E),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
                 onPressed: _runningAll ? null : () => _runFull11StagePipeline(),
                 child: Text(
                   _runningAll
-                      ? 'RUNNING 11-STAGE FACTORY...'
-                      : '🚀 RUN FULL 11-STAGE AUTO-PIPELINE (${_wallet.freeTrialsLeft > 0 ? "FREE TRIAL" : "₹${_remoteConfig.buildPriceInr}"})',
+                      ? 'AUTONOMOUS AGENT RUNNING ($_agentCompletedCount/11)...'
+                      : '🚀 BUILD & CLONE APP (ALL 11 STAGES)',
                   textAlign: TextAlign.center,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
                 ),
               ),
             ),
@@ -1256,70 +1453,51 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     );
   }
 
-  Widget _buildStagePillBar() {
-    return SizedBox(
-      height: 36,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: _skills.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 7),
-        itemBuilder: (_, idx) {
-          final skill = _skills[idx];
-          final selected = skill.number == _activeStageNum;
-          final completed = _stageResults.containsKey(skill.number);
-          final running = _runningStageNum == skill.number;
-
-          Color borderCol = Colors.white.withOpacity(0.12);
-          Color bgCol = StudioColors.glassSurface;
-          if (selected) {
-            borderCol = StudioColors.cyan;
-            bgCol = StudioColors.cyan.withOpacity(0.18);
-          } else if (completed) {
-            borderCol = StudioColors.emerald.withOpacity(0.5);
-            bgCol = StudioColors.emerald.withOpacity(0.12);
-          }
-
-          return InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: () => setState(() => _activeStageNum = skill.number),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              decoration: BoxDecoration(
-                color: bgCol,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: borderCol),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (running)
-                    const SizedBox(
-                      width: 12,
-                      height: 12,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  else
-                    Icon(
-                      completed ? Icons.check_circle_rounded : Icons.circle_outlined,
-                      size: 13,
-                      color: completed ? StudioColors.emerald : StudioColors.textMuted,
-                    ),
-                  const SizedBox(width: 6),
-                  Text(
-                    skill.title,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                      color: selected ? StudioColors.textPrimary : StudioColors.textMuted,
-                    ),
-                  ),
-                ],
+  Widget _quickStripActionTile({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: const Color(0xFF090E1C),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.white.withOpacity(0.10)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 18, color: StudioColors.emerald),
+            const SizedBox(width: 7),
+            Text(
+              label,
+              style: const TextStyle(
+                color: StudioColors.textPrimary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
               ),
             ),
-          );
-        },
+          ],
+        ),
       ),
     );
+  }
+
+  Widget _miniAppIcon(String b64) {
+    if (b64.isNotEmpty) {
+      try {
+        final bytes = base64Decode(b64);
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.memory(bytes, width: 28, height: 28, fit: BoxFit.cover),
+        );
+      } catch (_) {}
+    }
+    return const Icon(Icons.android_rounded, size: 26, color: StudioColors.emerald);
   }
 
   Widget _buildWorkspaceTabs() {
@@ -1348,150 +1526,9 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         unselectedLabelColor: StudioColors.textMuted,
         labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
         tabs: [
-          const Tab(text: 'Stage Output'),
+          const Tab(text: 'Agent Feed'),
           Tab(text: 'Files (${_files.length})'),
           const Tab(text: 'Live Preview'),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStageOutputTab(SkillStageSpec spec, StageExecutionResult? res) {
-    return ListView(
-      children: [
-        GlassCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      spec.title,
-                      style: const TextStyle(
-                        color: StudioColors.textPrimary,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                  FilledButton.tonalIcon(
-                    onPressed: _runningAll || _runningStageNum != 0
-                        ? null
-                        : () => _runSingleStage(spec.number),
-                    icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                    label: Text(res == null ? 'Run Stage' : 'Re-Run'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                spec.description,
-                style: const TextStyle(color: StudioColors.textMuted, fontSize: 12.5),
-              ),
-              if (res != null) ...[
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    _metaPill(Icons.memory_rounded, '${res.providerUsed} • ${res.modelUsed}', StudioColors.cyan),
-                    _metaPill(Icons.timer_outlined, '${res.durationMs} ms', StudioColors.emerald),
-                    if (_latestAudits['parity'] is Map)
-                      _metaPill(
-                        Icons.analytics_outlined,
-                        'Parity ${(_latestAudits['parity'] as Map)['feature_score']}%',
-                        StudioColors.emerald,
-                      ),
-                    if (_latestAudits['contrast'] is Map)
-                      _metaPill(
-                        Icons.contrast_rounded,
-                        ((_latestAudits['contrast'] as Map)['passed'] == true) ? 'WCAG AA Pass' : 'Contrast Check',
-                        StudioColors.cyan,
-                      ),
-                    if (_latestAudits['sweep'] is Map)
-                      _metaPill(
-                        Icons.cleaning_services_outlined,
-                        ((_latestAudits['sweep'] as Map)['clean'] == true) ? 'Brand Sweep Clean' : 'Sweep Hits',
-                        ((_latestAudits['sweep'] as Map)['clean'] == true)
-                            ? StudioColors.emerald
-                            : StudioColors.warning,
-                      ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-        if (res != null)
-          GlassCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  res.summary,
-                  style: const TextStyle(
-                    color: Color(0xFF6EE7B7),
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                  ),
-                ),
-                const Divider(color: Colors.white12, height: 18),
-                MarkdownSectionView(markdown: res.markdownOutput),
-              ],
-            ),
-          )
-        else
-          GlassCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Skill Methodology Rules',
-                  style: TextStyle(color: StudioColors.cyan, fontWeight: FontWeight.w700, fontSize: 13),
-                ),
-                const SizedBox(height: 8),
-                for (final rule in spec.rules)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(Icons.verified_outlined, size: 15, color: StudioColors.emerald),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(rule, style: const TextStyle(color: StudioColors.textPrimary, fontSize: 12.5)),
-                        ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(height: 10),
-                Text(
-                  'Expected Artifacts: ${spec.artifacts.join(', ')}',
-                  style: const TextStyle(color: StudioColors.textMuted, fontSize: 11.5, fontFamily: 'monospace'),
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _metaPill(IconData icon, String label, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.14),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withOpacity(0.4)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 5),
-          Text(label, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700)),
         ],
       ),
     );
@@ -1564,12 +1601,89 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     );
   }
 
+  Widget _buildBottomChatComposer() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+      decoration: BoxDecoration(
+        color: StudioColors.navyBg.withOpacity(0.95),
+        border: Border(top: BorderSide(color: Colors.white.withOpacity(0.08))),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _chatCtrl,
+              minLines: 1,
+              maxLines: 4,
+              textInputAction: TextInputAction.newline,
+              style: const TextStyle(fontSize: 13, color: StudioColors.textPrimary),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: 'Message Replica Agent... (follow-up edits, new features, or app instructions)',
+                hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 12),
+                filled: true,
+                fillColor: StudioColors.glassSurface,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: Colors.white.withOpacity(0.12)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: Colors.white.withOpacity(0.12)),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          IconButton(
+            tooltip: 'Dictate message',
+            style: IconButton.styleFrom(
+              backgroundColor: _listeningChat
+                  ? StudioColors.danger.withOpacity(0.22)
+                  : StudioColors.glassSurface,
+              side: BorderSide(
+                color: _listeningChat ? StudioColors.danger : Colors.white.withOpacity(0.12),
+              ),
+            ),
+            onPressed: () => _toggleMic(forChat: true),
+            icon: Icon(
+              _listeningChat ? Icons.mic_rounded : Icons.mic_none_rounded,
+              size: 19,
+              color: _listeningChat ? StudioColors.danger : StudioColors.cyan,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Container(
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [StudioColors.emerald, StudioColors.cyan],
+              ),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: IconButton(
+              tooltip: 'Send message to Replica Agent',
+              onPressed: (_runningAll || _chatSending) ? null : () => _sendBottomChatMessage(),
+              icon: _chatSending
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF042F2E)),
+                    )
+                  : const Icon(Icons.arrow_upward_rounded, color: Color(0xFF042F2E), size: 20),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildBottomExecutiveBar() {
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
       decoration: BoxDecoration(
         color: StudioColors.glassSurface.withOpacity(0.95),
-        border: Border(top: BorderSide(color: Colors.white.withOpacity(0.10))),
       ),
       child: Row(
         children: [
@@ -1579,7 +1693,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               style: ElevatedButton.styleFrom(
                 backgroundColor: StudioColors.emerald,
                 foregroundColor: const Color(0xFF042F2E),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
               onPressed: _pushingGitHub ? null : _pushToGitHub,
@@ -1605,7 +1719,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               style: OutlinedButton.styleFrom(
                 foregroundColor: StudioColors.cyan,
                 side: BorderSide(color: StudioColors.cyan.withOpacity(0.55)),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
               onPressed: _exportingZip ? null : _downloadZip,

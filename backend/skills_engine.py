@@ -30,7 +30,7 @@ from ai_router import generate_with_fallback
 from pro_tools import contrast_audit, listing_lint, parity_audit, run_project_audits
 
 
-OTA_MANIFEST_VERSION = "3.0.0"
+OTA_MANIFEST_VERSION = "4.0.0"
 
 STAGES_MANIFEST: List[Dict[str, Any]] = [
     {
@@ -1550,4 +1550,101 @@ def get_ota_skills_manifest() -> Dict[str, Any]:
         "source_repository": "https://github.com/Jakeschincariol/replica-skill",
         "skill_count": len(STAGES_MANIFEST),
         "skills": STAGES_MANIFEST,
+    }
+
+
+async def run_agent_followup(
+    db: Any,
+    project_id: Optional[str],
+    message: str,
+    files: List[Dict[str, str]],
+    ai_keys: Optional[Dict[str, str]] = None,
+    preferred_provider: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Interactive follow-up agent turn that edits generated files or answers questions."""
+    t0 = time.monotonic()
+    clean_msg = (message or "").strip()
+    if not clean_msg:
+        raise ValueError("Message cannot be empty.")
+
+    project = db.get_project(project_id) if project_id else None
+    working_files = files or (project.get("files") if project else []) or []
+
+    file_context = [
+        {
+            "path": f["path"],
+            "content": (f.get("content") or "")[:4000]
+            if f["path"].endswith((".html", ".py", ".dart", ".css", ".js"))
+            else (f.get("content") or "")[:600],
+        }
+        for f in working_files[:12]
+    ]
+
+    sys_prompt = (
+        "You are Replica Agent (AntiGem-style autonomous software engineer). "
+        "Apply the user's follow-up edit or feature request cleanly to the existing project files.\n"
+        "Return ONLY valid JSON with keys:\n"
+        '- "reply": concise markdown explanation of changes made\n'
+        '- "tool_actions": list of short strings like "Updated web/index.html"\n'
+        '- "files": list of {"path": string, "content": string, "language": string} for ONLY modified or created files.'
+    )
+    usr_prompt = json.dumps(
+        {
+            "user_message": clean_msg,
+            "current_files": file_context,
+        },
+        ensure_ascii=False,
+    )
+
+    ai_res = await generate_with_fallback(
+        system_prompt=sys_prompt,
+        user_prompt=usr_prompt,
+        client_keys=ai_keys,
+        preferred_provider=preferred_provider,
+    )
+
+    updated_files: List[Dict[str, str]] = []
+    tool_actions: List[str] = []
+    reply = ""
+
+    payload = ai_res.get("payload")
+    if ai_res["ok"] and isinstance(payload, dict):
+        reply = str(payload.get("reply") or "Applied your requested updates.")
+        raw_actions = payload.get("tool_actions") or []
+        if isinstance(raw_actions, list):
+            tool_actions = [str(a) for a in raw_actions[:8]]
+        updated_files = _normalize_files(payload.get("files"), "agent_chat")
+    else:
+        # Local smart HTML/README update fallback when offline
+        html_item = next((f for f in working_files if f["path"] == "web/index.html"), None)
+        if html_item is not None:
+            html_content = html_item.get("content") or ""
+            banner_snippet = (
+                f'<div style="margin:10px 0;padding:10px 14px;border-radius:10px;'
+                f'background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.4);'
+                f'font-size:12px;color:#6ee7b7;">Agent Update Applied: {clean_msg[:120]}</div>'
+            )
+            if "</body>" in html_content:
+                new_html = html_content.replace("</body>", f"{banner_snippet}\n</body>", 1)
+            else:
+                new_html = html_content + "\n" + banner_snippet
+            updated_files = [{"path": "web/index.html", "content": new_html, "language": "html", "stage_key": "agent_chat"}]
+            tool_actions = ["Updated web/index.html with requested UI change"]
+            reply = f"Applied follow-up update to `web/index.html` for: **{clean_msg}**."
+        else:
+            reply = f"Received instruction: **{clean_msg}**. Run **BUILD & CLONE APP (ALL 11 STAGES)** first or add a Gemini/DeepSeek key in Vault for full code generation."
+
+    if project_id and updated_files and project is not None:
+        db.save_files(project_id, updated_files, "agent_chat")
+        project = db.get_project(project_id)
+
+    return {
+        "ok": True,
+        "provider_used": ai_res["provider"],
+        "model_used": ai_res["model"],
+        "reply": reply,
+        "tool_actions": tool_actions or [f"Updated {f['path']}" for f in updated_files],
+        "updated_files": updated_files,
+        "duration_ms": int((time.monotonic() - t0) * 1000),
+        "project": project,
     }

@@ -25,6 +25,7 @@ from skills_engine import (
     execute_stage,
     extract_target_recon,
     get_ota_skills_manifest,
+    run_agent_followup,
 )
 
 
@@ -145,6 +146,7 @@ class AdminUpdateConfigRequest(BaseModel):
     admin_pin: str
     build_price_inr: Optional[int] = None
     free_trial_builds: Optional[int] = None
+    initial_balance_inr: Optional[int] = None
     upi_id: Optional[str] = None
     upi_payee_name: Optional[str] = None
     razorpay_key_id: Optional[str] = None
@@ -156,6 +158,14 @@ class AdminUpdateConfigRequest(BaseModel):
     create_code_amount_inr: Optional[int] = None
     create_code_max_uses: int = 1
     custom_code: str = ""
+
+
+class AgentChatRequest(BaseModel):
+    project_id: Optional[str] = None
+    message: str
+    files: List[FileItem] = Field(default_factory=list)
+    ai_keys: Dict[str, str] = Field(default_factory=dict)
+    preferred_provider: Optional[str] = None
 
 
 class AdminApproveUtrRequest(BaseModel):
@@ -239,6 +249,7 @@ def admin_update_config(body: AdminUpdateConfigRequest) -> Dict[str, Any]:
     for field in (
         "build_price_inr",
         "free_trial_builds",
+        "initial_balance_inr",
         "upi_id",
         "upi_payee_name",
         "razorpay_key_id",
@@ -274,6 +285,21 @@ def admin_approve_utr(body: AdminApproveUtrRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=403, detail="Invalid Owner Admin PIN")
     try:
         return db.approve_utr(utr_id_or_ref=body.utr_id_or_ref, approve=body.approve)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/agent/chat")
+async def agent_followup_chat(body: AgentChatRequest) -> Dict[str, Any]:
+    try:
+        return await run_agent_followup(
+            db=db,
+            project_id=body.project_id,
+            message=body.message,
+            files=[{"path": f.path, "content": f.content, "language": f.language or ""} for f in body.files],
+            ai_keys=body.ai_keys,
+            preferred_provider=body.preferred_provider,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

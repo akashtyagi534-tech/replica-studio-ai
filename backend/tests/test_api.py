@@ -190,7 +190,9 @@ class BackendEngineTestCase(unittest.TestCase):
         self.assertEqual(cfg_resp.status_code, 200)
         cfg_data = cfg_resp.json()
         self.assertEqual(cfg_data["config"]["build_price_inr"], 10)
-        self.assertEqual(cfg_data["wallet"]["free_trials_left"], 1)
+        self.assertEqual(cfg_data["config"]["initial_balance_inr"], 500)
+        self.assertEqual(cfg_data["wallet"]["balance_inr"], 500)
+        self.assertEqual(cfg_data["wallet"]["builds_available"], 50)
 
         # Unauthorized admin call returns 403
         bad_admin = self.client.post(
@@ -205,6 +207,7 @@ class BackendEngineTestCase(unittest.TestCase):
             json={
                 "admin_pin": "ReplicaAdmin2026",
                 "build_price_inr": 10,
+                "initial_balance_inr": 500,
                 "upi_id": "owner@okaxis",
                 "create_code_amount_inr": 100,
                 "create_code_max_uses": 3,
@@ -213,15 +216,15 @@ class BackendEngineTestCase(unittest.TestCase):
         self.assertEqual(upd.status_code, 200)
         code = upd.json()["created_code"]["code"]
 
-        # Redeem code
+        # Redeem code (500 + 100 = 600)
         red = self.client.post(
             "/api/wallet/redeem-code",
             json={"user_id": "api_user_1", "code": code},
         )
         self.assertEqual(red.status_code, 200)
-        self.assertEqual(red.json()["wallet"]["balance_inr"], 100)
+        self.assertEqual(red.json()["wallet"]["balance_inr"], 600)
 
-        # Submit UTR + Admin approve
+        # Submit UTR + Admin approve (600 + 50 = 650)
         sub = self.client.post(
             "/api/wallet/submit-utr",
             json={"user_id": "api_user_1", "amount_inr": 50, "utr_ref": "412345678901"},
@@ -234,17 +237,25 @@ class BackendEngineTestCase(unittest.TestCase):
             json={"admin_pin": "ReplicaAdmin2026", "utr_id_or_ref": req_id, "approve": True},
         )
         self.assertEqual(appr.status_code, 200)
-        self.assertEqual(appr.json()["wallet"]["balance_inr"], 150)
+        self.assertEqual(appr.json()["wallet"]["balance_inr"], 650)
 
-        # Charge free trial + paid build
+        # Charge ₹10 build (650 - 10 = 640)
         b1 = self.client.post("/api/wallet/charge-build", json={"user_id": "api_user_1"})
         self.assertEqual(b1.status_code, 200)
-        self.assertTrue(b1.json()["used_free_trial"])
+        self.assertEqual(b1.json()["charged_inr"], 10)
+        self.assertEqual(b1.json()["wallet"]["balance_inr"], 640)
 
-        b2 = self.client.post("/api/wallet/charge-build", json={"user_id": "api_user_1"})
-        self.assertEqual(b2.status_code, 200)
-        self.assertEqual(b2.json()["charged_inr"], 10)
-        self.assertEqual(b2.json()["wallet"]["balance_inr"], 140)
+        # Interactive agent chat follow-up edit
+        chat = self.client.post(
+            "/api/agent/chat",
+            json={
+                "message": "Add dark mode badge",
+                "files": [{"path": "web/index.html", "content": "<html><body><h1>App</h1></body></html>"}],
+            },
+        )
+        self.assertEqual(chat.status_code, 200)
+        self.assertTrue(chat.json()["ok"])
+        self.assertEqual(len(chat.json()["updated_files"]), 1)
 
 
 if __name__ == "__main__":
