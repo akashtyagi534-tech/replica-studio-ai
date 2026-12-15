@@ -272,78 +272,81 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
       'Upgrade calendly.com with SMS reminders & zero bloat',
       'Create a dark-mode habit streak & Pomodoro app',
     ];
-    return ListView(
+    return SingleChildScrollView(
       padding: const EdgeInsets.only(bottom: 12),
-      children: [
-        _buildCredentialWizardCard(itemId: 'welcome_wizard', isSpeaking: false, standalone: true),
-        const SizedBox(height: 10),
-        GlassCard(
-          borderColor: StudioColors.emerald.withOpacity(0.35),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
-                children: [
-                  ForgePilotLogoMark(size: 22),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'ForgePilot AI Agent Workspace',
-                      style: TextStyle(
-                        color: StudioColors.textPrimary,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 15,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildCredentialWizardCard(itemId: 'welcome_wizard', isSpeaking: false, standalone: true),
+          const SizedBox(height: 10),
+          GlassCard(
+            borderColor: StudioColors.emerald.withOpacity(0.35),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    ForgePilotLogoMark(size: 22),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'ForgePilot AI Agent Workspace',
+                        style: TextStyle(
+                          color: StudioColors.textPrimary,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Pick an installed app, select a local .apk file, enter a website URL, or paste your API/GitHub tokens below. '
-                'ForgePilot Agent executes all 11 skills automatically (Recon → Build → Entrepreneur Upgrades → Brand → Deploy) and posts Before vs After comparisons + live APK build trackers.',
-                style: TextStyle(color: StudioColors.textMuted, fontSize: 12.5, height: 1.45),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'Try a 1-tap prompt:',
-                style: TextStyle(color: StudioColors.cyan, fontWeight: FontWeight.w700, fontSize: 12),
-              ),
-              const SizedBox(height: 8),
-              for (final p in prompts)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => widget.onQuickPrompt(p),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.04),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.white.withOpacity(0.09)),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.bolt_rounded, size: 15, color: StudioColors.emerald),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              p,
-                              style: const TextStyle(color: StudioColors.textPrimary, fontSize: 12),
-                            ),
-                          ),
-                          const Icon(Icons.arrow_forward_ios_rounded, size: 12, color: StudioColors.textMuted),
-                        ],
-                      ),
-                    ),
-                  ),
+                  ],
                 ),
-            ],
+                const SizedBox(height: 8),
+                const Text(
+                  'Pick an installed app, select a local .apk file, enter a website URL, or paste your API/GitHub tokens below. '
+                  'ForgePilot Agent executes all 11 skills automatically (Recon → Build → Entrepreneur Upgrades → Brand → Deploy) and posts Before vs After comparisons + live APK build trackers.',
+                  style: TextStyle(color: StudioColors.textMuted, fontSize: 12.5, height: 1.45),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Try a 1-tap prompt:',
+                  style: TextStyle(color: StudioColors.cyan, fontWeight: FontWeight.w700, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                for (final p in prompts)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => widget.onQuickPrompt(p),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.04),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.white.withOpacity(0.09)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.bolt_rounded, size: 15, color: StudioColors.emerald),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                p,
+                                style: const TextStyle(color: StudioColors.textPrimary, fontSize: 12),
+                              ),
+                            ),
+                            const Icon(Icons.arrow_forward_ios_rounded, size: 12, color: StudioColors.textMuted),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
