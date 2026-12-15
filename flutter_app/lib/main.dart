@@ -10,6 +10,7 @@ import 'models/studio_models.dart';
 import 'services/api_client.dart';
 import 'services/app_picker_service.dart';
 import 'services/direct_studio_engine.dart';
+import 'services/tts_service.dart';
 import 'services/vault_storage.dart';
 import 'services/wallet_service.dart';
 import 'widgets/admin_panel_sheet.dart';
@@ -24,17 +25,17 @@ import 'widgets/zip_exporter.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const ReplicaStudioProApp());
+  runApp(const ForgePilotApp());
 }
 
-class ReplicaStudioProApp extends StatelessWidget {
-  const ReplicaStudioProApp({super.key});
+class ForgePilotApp extends StatelessWidget {
+  const ForgePilotApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Replica Studio AI Pro',
+      title: 'ForgePilot AI',
       theme: ThemeData(
         useMaterial3: true,
         brightness: Brightness.dark,
@@ -87,12 +88,14 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   );
 
   List<SkillStageSpec> _skills = kDefault11Stages;
-  String _otaVersion = '4.0.0';
+  String _otaVersion = '5.0.0';
 
   String? _projectId;
   String _selectedPlatform = 'web_fullstack';
   bool _runningAll = false;
   bool _chatSending = false;
+  bool _autoSpeak = false;
+  bool _usedRealAiInCurrentProject = false;
   int _agentCompletedCount = 0;
   String _agentStatusLabel = '';
   bool _pushingGitHub = false;
@@ -119,6 +122,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   @override
   void dispose() {
+    VoiceReadAloudService.instance.stop();
     _tabController.dispose();
     _targetCtrl.dispose();
     _repoCtrl.dispose();
@@ -404,14 +408,6 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       _toast('Enter a URL, describe your app idea, or pick an installed app / APK.', isError: true);
       return;
     }
-    if (!_wallet.canBuild) {
-      _toast(
-        'Insufficient build credits. Add money via UPI QR or redeem a code (₹${_remoteConfig.buildPriceInr}/build).',
-        isError: true,
-      );
-      _openWalletSheet();
-      return;
-    }
 
     final parsed = _parseTargetInput();
     final runTag = DateTime.now().millisecondsSinceEpoch;
@@ -419,8 +415,9 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
     setState(() {
       _runningAll = true;
+      _usedRealAiInCurrentProject = false;
       _agentCompletedCount = 0;
-      _agentStatusLabel = 'Starting 11-stage autonomous factory...';
+      _agentStatusLabel = 'Starting 11-stage autonomous ForgePilot pipeline...';
       _tabController.animateTo(0);
       _appendOrUpdateFeedItem(
         AgentFeedItem(
@@ -530,24 +527,56 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         }
       }
 
-      final chargedWallet = await _walletService.chargeForBuild(backendUrl: _settings.backendUrl);
+      // Smart Wallet Guard: track whether a real AI provider ran, but deduct ₹0 during build/preview!
+      final usedRealAi = finalProvider != 'on_device_synthesizer' && finalProvider != 'local_pro_engine';
+      _usedRealAiInCurrentProject = usedRealAi;
+
+      final fileListMd = _files.take(12).map((f) => '- `${f.path}`').join('\n');
+      final extraFilesNote = _files.length > 12 ? '\n- ...and ${_files.length - 12} more files' : '';
+      final missingAi = _settings.configuredKeyCount == 0 || !usedRealAi;
+      final missingGh = _settings.githubToken.trim().isEmpty;
+
+      final setupLines = <String>[
+        if (missingAi)
+          '- ⚠️ **AI Key Missing / Offline Fallback Used:** Ran via `$finalProvider` template synthesizer. Add a free **Gemini** or **DeepSeek** key in Vault for custom LLM code generation.',
+        if (missingGh)
+          '- ⚠️ **GitHub Token Missing:** Add a GitHub Personal Access Token (`repo`, `workflow`) to enable 1-tap repo push & automatic APK build.',
+      ];
+      if (setupLines.isEmpty) {
+        setupLines.add('- ✅ **All Keys Ready:** Real AI (`$finalProvider`) + GitHub Token configured. Ready to push & compile APK.');
+      }
+
+      final reportMd = StringBuffer()
+        ..writeln('### 📋 Execution Changelog — `${_repoCtrl.text.trim()}`')
+        ..writeln('- **Engine Used:** `$finalProvider` (Stages `1/11` → `11/11`)')
+        ..writeln('- **Wallet Deducted:** `₹0` (Smart Guard: Templates & builds never deduct; only real-AI GitHub push bills when Sandbox Mode is OFF)')
+        ..writeln('')
+        ..writeln('**Files Created (${_files.length}):**')
+        ..writeln('$fileListMd$extraFilesNote')
+        ..writeln('')
+        ..writeln('**Setup & Keys Audit:**')
+        ..writeln(setupLines.join('\n'))
+        ..writeln('')
+        ..writeln('Open **Live Preview**, inspect **Files**, or tap **📤 Push Full Project to My GitHub** below.');
+
+      final replyId = 'reply_$runTag';
       if (!mounted) return;
       setState(() {
-        _wallet = chargedWallet;
         _appendOrUpdateFeedItem(
           AgentFeedItem(
-            id: 'reply_$runTag',
+            id: replyId,
             kind: AgentFeedKind.assistant,
-            title: 'Build Complete (${_files.length} files ready)',
+            title: 'ForgePilot Build Report (${_files.length} files)',
             provider: finalProvider,
-            markdown: 'Completed all **11 Replica stages** cleanly for `${_repoCtrl.text.trim()}`.\n'
-                '- **Files Generated:** `${_files.length}` (open **Files** tab to inspect/edit)\n'
-                '- **Live UI Ready:** Open **Live Preview** tab to interact with the generated app\n'
-                '- **Ship Next:** Tap **Push Full Project to My GitHub** or send a follow-up edit below!',
+            markdown: reportMd.toString(),
             expanded: true,
+            actionType: (missingAi || missingGh) ? 'open_settings' : 'none',
           ),
         );
       });
+      if (_autoSpeak) {
+        VoiceReadAloudService.instance.speak(replyId, reportMd.toString());
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -648,6 +677,26 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         _files = res.updatedFiles;
       }
 
+      final missingAi = provider == 'on_device_synthesizer' ||
+          provider == 'local_pro_engine' ||
+          _settings.configuredKeyCount == 0;
+      if (provider != 'on_device_synthesizer' && provider != 'local_pro_engine') {
+        _usedRealAiInCurrentProject = true;
+      }
+
+      final detailedReply = StringBuffer()
+        ..writeln(reply)
+        ..writeln('')
+        ..writeln('**Changes Applied (${actions.length}):**')
+        ..writeln(actions.isEmpty ? '- No files modified' : actions.map((a) => '- `$a`').join('\n'));
+      if (missingAi) {
+        detailedReply
+          ..writeln('')
+          ..writeln(
+              '> ⚠️ Running in template fallback (`$provider`). Add a **Gemini** or **DeepSeek** key in Vault for full AI code edits.');
+      }
+
+      final replyId = 'chat_a_$turnId';
       if (!mounted) return;
       setState(() {
         _syncSelectedPaths();
@@ -666,15 +715,19 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         );
         _appendOrUpdateFeedItem(
           AgentFeedItem(
-            id: 'chat_a_$turnId',
+            id: replyId,
             kind: AgentFeedKind.assistant,
-            title: 'Replica Agent',
+            title: 'ForgePilot Agent Report',
             provider: provider,
-            markdown: reply,
+            markdown: detailedReply.toString(),
             expanded: true,
+            actionType: missingAi ? 'open_settings' : 'none',
           ),
         );
       });
+      if (_autoSpeak) {
+        VoiceReadAloudService.instance.speak(replyId, detailedReply.toString());
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -760,9 +813,18 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       _scaffoldKey.currentState?.openEndDrawer();
       return;
     }
+    if (!_remoteConfig.sandboxFreeMode && _usedRealAiInCurrentProject && !_wallet.canBuild) {
+      _toast(
+        'Insufficient balance for Real-AI GitHub Push (₹${_remoteConfig.buildPriceInr} required). Top up wallet!',
+        isError: true,
+      );
+      _openWalletSheet();
+      return;
+    }
+
     setState(() => _pushingGitHub = true);
     try {
-      final repoName = _repoCtrl.text.trim().isEmpty ? 'replica-studio-app' : _repoCtrl.text.trim();
+      final repoName = _repoCtrl.text.trim().isEmpty ? 'forgepilot-app' : _repoCtrl.text.trim();
       Map<String, dynamic> res;
       if (_health.online && _settings.hasBackendUrl) {
         res = await _api.pushProjectToGitHub(
@@ -783,8 +845,62 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           files: _files,
         );
       }
+
+      // Smart Wallet Guard: Charge ONLY after successful Real-AI GitHub Push (and ₹0 in Sandbox Free Mode / Template builds)
+      final prevBalance = _wallet.balanceInr;
+      final updatedWallet = await _walletService.chargeForBuild(
+        backendUrl: _settings.backendUrl,
+        usedRealAi: _usedRealAiInCurrentProject,
+      );
+      final deductedInr = (prevBalance - updatedWallet.balanceInr).clamp(0, prevBalance);
+
+      final owner = (res['owner'] ?? _settings.githubOwner).toString();
+      final repo = (res['repo'] ?? repoName).toString();
+      final repoUrl = (res['repo_url'] ?? 'https://github.com/$owner/$repo').toString();
+      final actionsUrl = (res['actions_url'] ?? '$repoUrl/actions').toString();
+      final releasesUrl = (res['releases_url'] ?? '$repoUrl/releases').toString();
+      final sha = (res['commit_sha'] ?? '').toString();
+      final injected = ((res['injected_files'] as List?) ?? const []).join(', ');
+
+      final pushReportMd = StringBuffer()
+        ..writeln('### 🚀 Pushed to GitHub (`$owner/$repo`)')
+        ..writeln('- **Repository:** $repoUrl')
+        ..writeln('- **Commit SHA:** `${sha.length > 8 ? sha.substring(0, 8) : sha}`')
+        ..writeln('- **Files Pushed:** `${res['files_pushed'] ?? _files.length}`')
+        ..writeln(injected.isNotEmpty
+            ? '- **Auto-Injected CI:** `$injected`'
+            : '- **CI Workflow:** Already included')
+        ..writeln(
+            '- **Wallet Charge:** `₹$deductedInr` (${_remoteConfig.sandboxFreeMode ? "Free Sandbox Mode ON" : (_usedRealAiInCurrentProject ? "AI GitHub Push" : "Template Build Free")})');
+
+      final pushCardId = 'gh_push_${DateTime.now().millisecondsSinceEpoch}';
       if (!mounted) return;
-      _showGitHubSuccessDialog(res);
+      setState(() {
+        _wallet = updatedWallet;
+        _tabController.animateTo(0);
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: pushCardId,
+            kind: AgentFeedKind.assistant,
+            title: 'GitHub Push & APK Build Tracker',
+            provider: 'github_ci',
+            markdown: pushReportMd.toString(),
+            expanded: true,
+            actionType: 'github_tracker',
+            actionData: {
+              'owner': owner,
+              'repo': repo,
+              'repo_url': repoUrl,
+              'actions_url': actionsUrl,
+              'releases_url': releasesUrl,
+            },
+          ),
+        );
+      });
+      if (_autoSpeak) {
+        VoiceReadAloudService.instance.speak(pushCardId, pushReportMd.toString());
+      }
+      _showGitHubSuccessDialog(res, releasesUrl: releasesUrl);
     } catch (e) {
       _toast('GitHub push failed: $e', isError: true);
     } finally {
@@ -792,8 +908,15 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
   }
 
-  void _showGitHubSuccessDialog(Map<String, dynamic> res) {
+  Future<void> _openExternalUrl(String rawUrl) async {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null) return;
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  void _showGitHubSuccessDialog(Map<String, dynamic> res, {String releasesUrl = ''}) {
     final repoUrl = (res['repo_url'] ?? '').toString();
+    final relUrl = releasesUrl.isNotEmpty ? releasesUrl : '$repoUrl/releases';
     final sha = (res['commit_sha'] ?? '').toString();
     final injected = ((res['injected_files'] as List?) ?? const []).join(', ');
     showDialog<void>(
@@ -837,17 +960,21 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('Close'),
           ),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: StudioColors.cyan,
+              side: BorderSide(color: StudioColors.cyan.withOpacity(0.5)),
+            ),
+            onPressed: () => _openExternalUrl(relUrl),
+            icon: const Icon(Icons.android_rounded, size: 16),
+            label: const Text('Releases / APK'),
+          ),
           ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
               backgroundColor: StudioColors.emerald,
               foregroundColor: const Color(0xFF042F2E),
             ),
-            onPressed: () async {
-              final uri = Uri.tryParse(repoUrl);
-              if (uri != null) {
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-              }
-            },
+            onPressed: () => _openExternalUrl(repoUrl),
             icon: const Icon(Icons.open_in_new_rounded, size: 16),
             label: const Text('Open Repo'),
           ),
@@ -864,7 +991,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     setState(() => _exportingZip = true);
     try {
       Uint8List bytes;
-      final repo = _repoCtrl.text.trim().isEmpty ? 'replica-studio-project' : _repoCtrl.text.trim();
+      final repo = _repoCtrl.text.trim().isEmpty ? 'forgepilot-project' : _repoCtrl.text.trim();
       if (_health.online && _settings.hasBackendUrl) {
         try {
           bytes = await _api.exportZipBytes(
@@ -909,7 +1036,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 <html>
 <body style="margin:0;background:#0b1020;color:#94a3b8;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:24px;">
   <div>
-    <h2 style="color:#10b981;margin-bottom:8px;">Replica Studio AI Pro Live Preview</h2>
+    <h2 style="color:#10b981;margin-bottom:8px;">ForgePilot AI Live Preview</h2>
     <p>Tap BUILD & CLONE APP (ALL 11 STAGES) or pick an installed app to preview your interactive app here.</p>
   </div>
 </body>
@@ -1000,6 +1127,13 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                             _autoSuggestRepoName(prompt);
                             _runFull11StagePipeline();
                           },
+                          onOpenSettings: () => _scaffoldKey.currentState?.openEndDrawer(),
+                          onOpenUrl: _openExternalUrl,
+                          onRefreshGithubBuild: (owner, repo) => _directEngine.fetchGitHubBuildStatus(
+                            owner: owner,
+                            repo: repo,
+                            token: _settings.githubToken,
+                          ),
                         ),
                         CodeTreeEditorWorkspace(
                           files: _files,
@@ -1089,7 +1223,9 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                   children: [
                     Expanded(
                       child: Text(
-                        '💰 Wallet: ₹${_wallet.balanceInr} (${_wallet.buildsLeft} Builds Left)',
+                        _remoteConfig.sandboxFreeMode
+                            ? '🆓 Sandbox Free ON • Wallet: ₹${_wallet.balanceInr}'
+                            : '💰 Wallet: ₹${_wallet.balanceInr} (${_wallet.buildsLeft} Builds Left)',
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: Color(0xFF6EE7B7),
@@ -1619,7 +1755,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               style: const TextStyle(fontSize: 13, color: StudioColors.textPrimary),
               decoration: InputDecoration(
                 isDense: true,
-                hintText: 'Message Replica Agent... (follow-up edits, new features, or app instructions)',
+                hintText: 'Message ForgePilot Agent... (edits, new features, or voice)',
                 hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 12),
                 filled: true,
                 fillColor: StudioColors.glassSurface,
@@ -1635,9 +1771,34 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               ),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           IconButton(
-            tooltip: 'Dictate message',
+            tooltip: _autoSpeak ? 'Auto-speak replies: ON' : 'Auto-speak replies: OFF',
+            style: IconButton.styleFrom(
+              backgroundColor: _autoSpeak
+                  ? StudioColors.emerald.withOpacity(0.20)
+                  : StudioColors.glassSurface,
+              side: BorderSide(
+                color: _autoSpeak ? StudioColors.emerald : Colors.white.withOpacity(0.12),
+              ),
+            ),
+            onPressed: () {
+              setState(() => _autoSpeak = !_autoSpeak);
+              if (!_autoSpeak) {
+                VoiceReadAloudService.instance.stop();
+              } else {
+                _toast('Auto-speak enabled for ForgePilot replies (Hindi/English)');
+              }
+            },
+            icon: Icon(
+              _autoSpeak ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+              size: 18,
+              color: _autoSpeak ? StudioColors.emerald : StudioColors.textMuted,
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            tooltip: 'Dictate message (Mic)',
             style: IconButton.styleFrom(
               backgroundColor: _listeningChat
                   ? StudioColors.danger.withOpacity(0.22)
@@ -1662,7 +1823,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               borderRadius: BorderRadius.circular(12),
             ),
             child: IconButton(
-              tooltip: 'Send message to Replica Agent',
+              tooltip: 'Send message to ForgePilot Agent',
               onPressed: (_runningAll || _chatSending) ? null : () => _sendBottomChatMessage(),
               icon: _chatSending
                   ? const SizedBox(

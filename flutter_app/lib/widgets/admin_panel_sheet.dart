@@ -38,6 +38,7 @@ class _AdminPanelSheetState extends State<AdminPanelSheet> {
 
   bool _unlocked = false;
   bool _busy = false;
+  bool _sandboxFreeMode = true;
   bool _killSwitch = false;
   int _codeAmount = 100;
   String? _generatedCode;
@@ -58,6 +59,7 @@ class _AdminPanelSheetState extends State<AdminPanelSheet> {
     _bannerCtrl = TextEditingController(text: c.otaBannerText);
     _minVerCtrl = TextEditingController(text: c.minSupportedVersion);
     _latestVerCtrl = TextEditingController(text: c.latestVersion);
+    _sandboxFreeMode = c.sandboxFreeMode;
     _killSwitch = c.killSwitch;
   }
 
@@ -111,6 +113,7 @@ class _AdminPanelSheetState extends State<AdminPanelSheet> {
         buildPriceInr: int.tryParse(_priceCtrl.text.trim()) ?? 10,
         freeTrialBuilds: int.tryParse(_trialsCtrl.text.trim()) ?? 50,
         initialBalanceInr: int.tryParse(_welcomeBalCtrl.text.trim()) ?? 500,
+        sandboxFreeMode: _sandboxFreeMode,
         upiId: _upiCtrl.text.trim(),
         upiPayeeName: _payeeCtrl.text.trim(),
         razorpayKeyId: _rzpCtrl.text.trim(),
@@ -313,7 +316,38 @@ class _AdminPanelSheetState extends State<AdminPanelSheet> {
                 'Monetization & OTA Config',
                 style: TextStyle(color: StudioColors.cyan, fontWeight: FontWeight.w700, fontSize: 13),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: _sandboxFreeMode
+                      ? StudioColors.emerald.withOpacity(0.12)
+                      : Colors.white.withOpacity(0.04),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: _sandboxFreeMode
+                        ? StudioColors.emerald.withOpacity(0.5)
+                        : Colors.white12,
+                  ),
+                ),
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  activeColor: StudioColors.emerald,
+                  title: const Text(
+                    '🆓 Free / Unlimited Sandbox Mode',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+                  ),
+                  subtitle: Text(
+                    _sandboxFreeMode
+                        ? 'ON: ₹0 deducted on all builds & pushes during testing.'
+                        : 'OFF: Charges ₹${_priceCtrl.text} ONLY on Real AI GitHub pushes.',
+                    style: const TextStyle(color: StudioColors.textMuted, fontSize: 11),
+                  ),
+                  value: _sandboxFreeMode,
+                  onChanged: (v) => setState(() => _sandboxFreeMode = v),
+                ),
+              ),
               Row(
                 children: [
                   Expanded(child: _numField(_priceCtrl, 'Build Price (₹ INR)')),
@@ -326,17 +360,17 @@ class _AdminPanelSheetState extends State<AdminPanelSheet> {
               const SizedBox(height: 8),
               _txtField(_upiCtrl, 'Owner UPI ID', 'akashtyagi534@okaxis'),
               const SizedBox(height: 8),
-              _txtField(_payeeCtrl, 'UPI Payee Name', 'Replica Studio AI Pro'),
+              _txtField(_payeeCtrl, 'UPI Payee Name', 'ForgePilot AI'),
               const SizedBox(height: 8),
               _txtField(_rzpCtrl, 'Razorpay Key ID (Optional)', 'rzp_live_...'),
               const SizedBox(height: 8),
-              _txtField(_bannerCtrl, 'OTA Banner Announcement', 'e.g. v3.0.0 live with DeepSeek BYOK!'),
+              _txtField(_bannerCtrl, 'OTA Banner Announcement', 'e.g. v5.0.0 live with ForgePilot AI Voice!'),
               const SizedBox(height: 8),
               Row(
                 children: [
-                  Expanded(child: _txtField(_minVerCtrl, 'Min App Version', '3.0.0')),
+                  Expanded(child: _txtField(_minVerCtrl, 'Min App Version', '5.0.0')),
                   const SizedBox(width: 8),
-                  Expanded(child: _txtField(_latestVerCtrl, 'Latest Version', '3.0.0')),
+                  Expanded(child: _txtField(_latestVerCtrl, 'Latest Version', '5.0.0')),
                 ],
               ),
               SwitchListTile(

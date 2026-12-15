@@ -1,4 +1,4 @@
-"""Replica Studio AI Pro — FastAPI Backend Engine."""
+"""ForgePilot AI — FastAPI Backend Engine."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from skills_engine import (
 
 
 app = FastAPI(
-    title="Replica Studio AI Pro Engine",
+    title="ForgePilot AI Engine",
     version=OTA_MANIFEST_VERSION,
     description="11-Stage Autonomous Clean-Room Software Factory (FastAPI + SQLite + GitHub REST v3)",
 )
@@ -101,15 +101,15 @@ class GithubPushRequest(BaseModel):
     repo_name: str
     owner: Optional[str] = "akashtyagi534-tech"
     private: bool = False
-    description: str = "Built autonomously with Replica Studio AI Pro"
-    commit_message: str = "feat: initial full-stack project from Replica Studio AI Pro"
+    description: str = "Built autonomously with ForgePilot AI"
+    commit_message: str = "feat: initial full-stack project from ForgePilot AI"
     project_id: Optional[str] = None
     files: List[FileItem] = Field(default_factory=list)
 
 
 class ExportZipRequest(BaseModel):
     project_id: Optional[str] = None
-    repo_name: str = "replica-studio-project"
+    repo_name: str = "forgepilot-project"
     files: List[FileItem] = Field(default_factory=list)
 
 
@@ -140,6 +140,7 @@ class RedeemCodeRequest(BaseModel):
 
 class ChargeBuildRequest(BaseModel):
     user_id: str = "default_device"
+    used_real_ai: bool = True
 
 
 class AdminUpdateConfigRequest(BaseModel):
@@ -147,6 +148,7 @@ class AdminUpdateConfigRequest(BaseModel):
     build_price_inr: Optional[int] = None
     free_trial_builds: Optional[int] = None
     initial_balance_inr: Optional[int] = None
+    sandbox_free_mode: Optional[bool] = None
     upi_id: Optional[str] = None
     upi_payee_name: Optional[str] = None
     razorpay_key_id: Optional[str] = None
@@ -178,7 +180,7 @@ class AdminApproveUtrRequest(BaseModel):
 def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
-        "service": "Replica Studio AI Pro",
+        "service": "ForgePilot AI",
         "version": OTA_MANIFEST_VERSION,
         "loaded_skills": len(STAGES_MANIFEST),
         "active_ai_providers": active_providers(),
@@ -228,7 +230,7 @@ def wallet_redeem_code(body: RedeemCodeRequest) -> Dict[str, Any]:
 @app.post("/api/wallet/charge-build")
 def wallet_charge_build(body: ChargeBuildRequest) -> Dict[str, Any]:
     try:
-        return db.charge_build(user_id=body.user_id)
+        return db.charge_build(user_id=body.user_id, used_real_ai=body.used_real_ai)
     except ValueError as exc:
         raise HTTPException(status_code=402, detail=str(exc))
 
@@ -250,6 +252,7 @@ def admin_update_config(body: AdminUpdateConfigRequest) -> Dict[str, Any]:
         "build_price_inr",
         "free_trial_builds",
         "initial_balance_inr",
+        "sandbox_free_mode",
         "upi_id",
         "upi_payee_name",
         "razorpay_key_id",
@@ -463,8 +466,8 @@ async def run_full_pipeline(body: RunPipelineRequest) -> Dict[str, Any]:
 
     db.upsert_project(
         project_id=pid,
-        name=(db.get_project(pid) or {}).get("name", "Replica Project"),
-        repo_name=(db.get_project(pid) or {}).get("repo_name", "replica-app"),
+        name=(db.get_project(pid) or {}).get("name", "ForgePilot Project"),
+        repo_name=(db.get_project(pid) or {}).get("repo_name", "forgepilot-app"),
         status="completed",
         active_stage=end,
     )

@@ -1,4 +1,4 @@
-"""Automated test suite for Replica Studio AI Pro FastAPI backend."""
+"""Automated test suite for ForgePilot AI FastAPI backend."""
 
 from __future__ import annotations
 
@@ -35,6 +35,8 @@ class BackendEngineTestCase(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         data = r.json()
         self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["service"], "ForgePilot AI")
+        self.assertEqual(data["version"], "5.0.0")
         self.assertEqual(data["loaded_skills"], 11)
 
         m = self.client.get("/api/ota/skills-manifest")
@@ -191,8 +193,15 @@ class BackendEngineTestCase(unittest.TestCase):
         cfg_data = cfg_resp.json()
         self.assertEqual(cfg_data["config"]["build_price_inr"], 10)
         self.assertEqual(cfg_data["config"]["initial_balance_inr"], 500)
+        self.assertTrue(cfg_data["config"]["sandbox_free_mode"])
         self.assertEqual(cfg_data["wallet"]["balance_inr"], 500)
         self.assertEqual(cfg_data["wallet"]["builds_available"], 50)
+
+        # Sandbox Free Mode ON by default -> ₹0 charged
+        b0 = self.client.post("/api/wallet/charge-build", json={"user_id": "api_user_1", "used_real_ai": True})
+        self.assertEqual(b0.status_code, 200)
+        self.assertEqual(b0.json()["charged_inr"], 0)
+        self.assertEqual(b0.json()["wallet"]["balance_inr"], 500)
 
         # Unauthorized admin call returns 403
         bad_admin = self.client.post(
@@ -201,13 +210,14 @@ class BackendEngineTestCase(unittest.TestCase):
         )
         self.assertEqual(bad_admin.status_code, 403)
 
-        # Valid admin update + generate recharge code
+        # Valid admin update (turn Sandbox OFF) + generate recharge code
         upd = self.client.post(
             "/api/admin/update-config",
             json={
                 "admin_pin": "ReplicaAdmin2026",
                 "build_price_inr": 10,
                 "initial_balance_inr": 500,
+                "sandbox_free_mode": False,
                 "upi_id": "owner@okaxis",
                 "create_code_amount_inr": 100,
                 "create_code_max_uses": 3,
@@ -239,8 +249,14 @@ class BackendEngineTestCase(unittest.TestCase):
         self.assertEqual(appr.status_code, 200)
         self.assertEqual(appr.json()["wallet"]["balance_inr"], 650)
 
-        # Charge ₹10 build (650 - 10 = 640)
-        b1 = self.client.post("/api/wallet/charge-build", json={"user_id": "api_user_1"})
+        # Template build (used_real_ai=False) charges ₹0 even when Sandbox Mode is OFF
+        bt = self.client.post("/api/wallet/charge-build", json={"user_id": "api_user_1", "used_real_ai": False})
+        self.assertEqual(bt.status_code, 200)
+        self.assertEqual(bt.json()["charged_inr"], 0)
+        self.assertEqual(bt.json()["wallet"]["balance_inr"], 650)
+
+        # Charge ₹10 build when real AI + Sandbox OFF (650 - 10 = 640)
+        b1 = self.client.post("/api/wallet/charge-build", json={"user_id": "api_user_1", "used_real_ai": True})
         self.assertEqual(b1.status_code, 200)
         self.assertEqual(b1.json()["charged_inr"], 10)
         self.assertEqual(b1.json()["wallet"]["balance_inr"], 640)

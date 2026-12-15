@@ -1,7 +1,7 @@
 name: replicastudio
-description: Replica Studio AI Pro — Zero-Cost BYOK 11-Stage Autonomous Software Factory & GitHub Auto-Pusher
+description: ForgePilot AI — Zero-Cost BYOK 11-Stage Autonomous Software Factory & GitHub Auto-Pusher
 publish_to: "none"
-version: 4.0.0+4
+version: 5.0.0+5
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -12,6 +12,7 @@ dependencies:
   http: ^1.2.2
   shared_preferences: ^2.3.2
   speech_to_text: 7.0.0
+  flutter_tts: 4.2.0
   path_provider: 2.1.4
   share_plus: 10.1.4
   archive: ^3.6.1

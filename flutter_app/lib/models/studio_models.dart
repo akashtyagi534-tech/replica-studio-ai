@@ -85,6 +85,7 @@ class RemotePublicConfig {
   final int buildPriceInr;
   final int freeTrialBuilds;
   final int initialBalanceInr;
+  final bool sandboxFreeMode;
   final String upiId;
   final String upiPayeeName;
   final String razorpayKeyId;
@@ -98,6 +99,7 @@ class RemotePublicConfig {
     required this.buildPriceInr,
     required this.freeTrialBuilds,
     required this.initialBalanceInr,
+    required this.sandboxFreeMode,
     required this.upiId,
     required this.upiPayeeName,
     required this.razorpayKeyId,
@@ -112,27 +114,30 @@ class RemotePublicConfig {
         buildPriceInr: 10,
         freeTrialBuilds: 50,
         initialBalanceInr: 500,
+        sandboxFreeMode: true,
         upiId: 'akashtyagi534@okaxis',
-        upiPayeeName: 'Replica Studio AI Pro',
+        upiPayeeName: 'ForgePilot AI',
         razorpayKeyId: '',
         otaBannerText: '',
-        minSupportedVersion: '4.0.0',
-        latestVersion: '4.0.0',
+        minSupportedVersion: '5.0.0',
+        latestVersion: '5.0.0',
         killSwitch: false,
         ownerHandle: 'akashtyagi534-tech',
       );
 
   factory RemotePublicConfig.fromJson(Map<String, dynamic> json) {
+    final rawPayee = (json['upi_payee_name'] ?? 'ForgePilot AI').toString().trim();
     return RemotePublicConfig(
       buildPriceInr: (json['build_price_inr'] as num?)?.toInt() ?? 10,
       freeTrialBuilds: (json['free_trial_builds'] as num?)?.toInt() ?? 50,
       initialBalanceInr: (json['initial_balance_inr'] as num?)?.toInt() ?? 500,
+      sandboxFreeMode: json['sandbox_free_mode'] != false,
       upiId: (json['upi_id'] ?? 'akashtyagi534@okaxis').toString(),
-      upiPayeeName: (json['upi_payee_name'] ?? 'Replica Studio AI Pro').toString(),
+      upiPayeeName: rawPayee.isEmpty || rawPayee == 'Replica Studio AI Pro' ? 'ForgePilot AI' : rawPayee,
       razorpayKeyId: (json['razorpay_key_id'] ?? '').toString(),
       otaBannerText: (json['ota_banner_text'] ?? '').toString(),
-      minSupportedVersion: (json['min_supported_version'] ?? '4.0.0').toString(),
-      latestVersion: (json['latest_version'] ?? '4.0.0').toString(),
+      minSupportedVersion: (json['min_supported_version'] ?? '5.0.0').toString(),
+      latestVersion: (json['latest_version'] ?? '5.0.0').toString(),
       killSwitch: json['kill_switch'] == true,
       ownerHandle: (json['owner_handle'] ?? 'akashtyagi534-tech').toString(),
     );
@@ -142,6 +147,7 @@ class RemotePublicConfig {
         'build_price_inr': buildPriceInr,
         'free_trial_builds': freeTrialBuilds,
         'initial_balance_inr': initialBalanceInr,
+        'sandbox_free_mode': sandboxFreeMode,
         'upi_id': upiId,
         'upi_payee_name': upiPayeeName,
         'razorpay_key_id': razorpayKeyId,
@@ -284,6 +290,8 @@ class AgentFeedItem {
   final String status; // running | done | warning | error
   final int durationMs;
   final bool expanded;
+  final String actionType; // none | open_settings | github_tracker
+  final Map<String, String> actionData;
 
   const AgentFeedItem({
     required this.id,
@@ -295,6 +303,8 @@ class AgentFeedItem {
     this.status = 'done',
     this.durationMs = 0,
     this.expanded = false,
+    this.actionType = 'none',
+    this.actionData = const {},
   });
 
   AgentFeedItem copyWith({
@@ -305,6 +315,8 @@ class AgentFeedItem {
     String? status,
     int? durationMs,
     bool? expanded,
+    String? actionType,
+    Map<String, String>? actionData,
   }) =>
       AgentFeedItem(
         id: id,
@@ -316,6 +328,8 @@ class AgentFeedItem {
         status: status ?? this.status,
         durationMs: durationMs ?? this.durationMs,
         expanded: expanded ?? this.expanded,
+        actionType: actionType ?? this.actionType,
+        actionData: actionData ?? this.actionData,
       );
 }
 

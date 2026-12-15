@@ -406,9 +406,53 @@ class WalletService {
     return updated;
   }
 
-  Future<WalletState> chargeForBuild({required String backendUrl}) async {
+  Future<WalletState> chargeForBuild({
+    required String backendUrl,
+    bool usedRealAi = true,
+  }) async {
     final cfg = await loadCachedConfig();
     final wallet = await loadWallet(config: cfg);
+
+    // Smart Wallet Guard:
+    // 1. Sandbox Free Mode (ON by default) NEVER deducts money.
+    // 2. Template / offline synthesizer runs without real AI key NEVER deduct money.
+    if (cfg.sandboxFreeMode || !usedRealAi) {
+      final base = _normalizeBase(backendUrl);
+      if (base.isNotEmpty) {
+        try {
+          await http
+              .post(
+                Uri.parse('$base/api/wallet/charge-build'),
+                headers: const {'Content-Type': 'application/json'},
+                body: jsonEncode({'user_id': wallet.userId, 'used_real_ai': usedRealAi}),
+              )
+              .timeout(const Duration(seconds: 6));
+        } catch (_) {}
+      }
+      final reason = cfg.sandboxFreeMode
+          ? 'Sandbox Free Mode Build (₹0)'
+          : 'On-Device Template Build (₹0)';
+      final unchanged = WalletState(
+        userId: wallet.userId,
+        balanceInr: wallet.balanceInr,
+        freeTrialsLeft: wallet.freeTrialsLeft,
+        totalBuilds: wallet.totalBuilds + 1,
+        buildPriceInr: cfg.buildPriceInr,
+        redeemedCodes: wallet.redeemedCodes,
+        utrRequests: wallet.utrRequests,
+        ledger: [
+          WalletLedgerEntry(
+            deltaInr: 0,
+            reason: reason,
+            createdAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          ...wallet.ledger,
+        ],
+      );
+      await _persistWallet(unchanged);
+      return unchanged;
+    }
+
     if (!wallet.canBuild) {
       throw Exception('Insufficient balance (₹${wallet.balanceInr}). Need ₹${cfg.buildPriceInr}.');
     }
@@ -420,7 +464,7 @@ class WalletService {
             .post(
               Uri.parse('$base/api/wallet/charge-build'),
               headers: const {'Content-Type': 'application/json'},
-              body: jsonEncode({'user_id': wallet.userId}),
+              body: jsonEncode({'user_id': wallet.userId, 'used_real_ai': true}),
             )
             .timeout(const Duration(seconds: 8));
         if (res.statusCode == 200) {
@@ -458,7 +502,7 @@ class WalletService {
       ledger: [
         WalletLedgerEntry(
           deltaInr: delta,
-          reason: usedTrial ? 'Free Trial 11-Stage App Build' : '11-Stage App Build (₹${cfg.buildPriceInr})',
+          reason: usedTrial ? 'Free Trial AI Build' : 'AI GitHub Build & Push (₹${cfg.buildPriceInr})',
           createdAt: DateTime.now().toUtc().toIso8601String(),
         ),
         ...wallet.ledger,
@@ -649,7 +693,7 @@ class WalletService {
   }) {
     final pa = Uri.encodeComponent(config.upiId.trim());
     final pn = Uri.encodeComponent(config.upiPayeeName.trim());
-    final tn = Uri.encodeComponent('ReplicaStudio_$txRef');
+    final tn = Uri.encodeComponent('ForgePilot_$txRef');
     return 'upi://pay?pa=$pa&pn=$pn&am=$amountInr.00&cu=INR&tn=$tn';
   }
 }

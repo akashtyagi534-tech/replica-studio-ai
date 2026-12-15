@@ -91,7 +91,7 @@ EXPOSE 80
       final normalized = trimmedUrl.startsWith('http') ? trimmedUrl : 'https://$trimmedUrl';
       try {
         final resp = await http
-            .get(Uri.parse(normalized), headers: {'User-Agent': 'ReplicaStudioAIPro/3.0'})
+            .get(Uri.parse(normalized), headers: {'User-Agent': 'ForgePilotAI/5.0'})
             .timeout(const Duration(seconds: 10));
         if (resp.statusCode == 200) {
           final body = resp.body;
@@ -515,7 +515,7 @@ EXPOSE 80
     required List<GeneratedFileItem> currentFiles,
   }) {
     const systemPrompt =
-        'You are Replica Studio AI Pro, an autonomous clean-room full-stack software factory '
+        'You are ForgePilot AI, an autonomous clean-room full-stack software factory '
         'implementing the 11 Replica methodologies (recon, architect, design, build, backend, '
         'test, diff, entrepreneur, brand, launch, deploy).\n'
         'CRITICAL RULES:\n'
@@ -792,12 +792,12 @@ render();
     required List<GeneratedFileItem> files,
     String? owner,
     bool privateRepo = false,
-    String description = 'Built directly with Replica Studio AI Pro (Zero-Server BYOK)',
+    String description = 'Built directly with ForgePilot AI (Zero-Server BYOK)',
   }) async {
     final tok = token.trim();
     if (tok.isEmpty) throw Exception('GitHub Personal Access Token is required.');
     final cleanRepo = repoName.trim().replaceAll(RegExp(r'[^a-zA-Z0-9._-]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
-    final targetRepo = cleanRepo.isEmpty ? 'replica-studio-app' : cleanRepo;
+    final targetRepo = cleanRepo.isEmpty ? 'forgepilot-app' : cleanRepo;
 
     final fileMap = <String, String>{
       for (final f in files) f.path.replaceFirst(RegExp(r'^/+'), ''): f.content,
@@ -953,7 +953,7 @@ render();
           Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo/git/commits'),
           headers: headers,
           body: jsonEncode({
-            'message': 'feat: push full Replica Studio AI Pro project',
+            'message': 'feat: push full ForgePilot AI project',
             'tree': newTreeSha,
             'parents': [baseCommitSha],
           }),
@@ -977,11 +977,75 @@ render();
       'repo': targetRepo,
       'repo_url': repoUrl,
       'actions_url': '$repoUrl/actions',
+      'releases_url': '$repoUrl/releases',
       'branch': branch,
       'commit_sha': newCommitSha,
       'created_repo': createdRepo,
       'files_pushed': fileMap.length,
       'injected_files': injected,
+    };
+  }
+
+  /// Queries GitHub Actions & Releases for a pushed repo so the user can track & download the built APK directly.
+  Future<Map<String, String>> fetchGitHubBuildStatus({
+    required String owner,
+    required String repo,
+    String token = '',
+  }) async {
+    final headers = <String, String>{
+      'Accept': 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'ForgePilotAI/5.0',
+      if (token.trim().isNotEmpty) 'Authorization': 'Bearer ${token.trim()}',
+    };
+    var runStatus = 'queued';
+    var runConclusion = '';
+    var runUrl = 'https://github.com/$owner/$repo/actions';
+    var releaseTag = '';
+    var apkUrl = 'https://github.com/$owner/$repo/releases';
+    var apkName = '';
+
+    try {
+      final runsRes = await http
+          .get(Uri.parse('$_ghApi/repos/$owner/$repo/actions/runs?per_page=1'), headers: headers)
+          .timeout(const Duration(seconds: 10));
+      if (runsRes.statusCode == 200) {
+        final data = jsonDecode(runsRes.body) as Map<String, dynamic>;
+        final runs = (data['workflow_runs'] as List?) ?? const [];
+        if (runs.isNotEmpty && runs.first is Map<String, dynamic>) {
+          final latest = runs.first as Map<String, dynamic>;
+          runStatus = (latest['status'] ?? 'queued').toString();
+          runConclusion = (latest['conclusion'] ?? '').toString();
+          runUrl = (latest['html_url'] ?? runUrl).toString();
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final relRes = await http
+          .get(Uri.parse('$_ghApi/repos/$owner/$repo/releases/latest'), headers: headers)
+          .timeout(const Duration(seconds: 10));
+      if (relRes.statusCode == 200) {
+        final rel = jsonDecode(relRes.body) as Map<String, dynamic>;
+        releaseTag = (rel['tag_name'] ?? '').toString();
+        final assets = (rel['assets'] as List?) ?? const [];
+        for (final a in assets) {
+          if (a is Map<String, dynamic> && (a['name'] ?? '').toString().endsWith('.apk')) {
+            apkName = (a['name'] ?? '').toString();
+            apkUrl = (a['browser_download_url'] ?? apkUrl).toString();
+            break;
+          }
+        }
+      }
+    } catch (_) {}
+
+    return {
+      'status': runStatus,
+      'conclusion': runConclusion,
+      'actions_url': runUrl,
+      'release_tag': releaseTag,
+      'apk_url': apkUrl,
+      'apk_name': apkName,
     };
   }
 
@@ -1000,7 +1064,7 @@ render();
     final sw = Stopwatch()..start();
     final cleanMsg = message.trim();
     const sysPrompt =
-        'You are Replica Agent (AntiGem-style autonomous software engineer). '
+        'You are ForgePilot AI Agent (AntiGem-style autonomous software engineer). '
         'Apply the user follow-up edit cleanly to the existing project files.\n'
         'Return ONLY valid JSON with keys: '
         '"reply" (markdown explanation), "tool_actions" (list of short strings), '

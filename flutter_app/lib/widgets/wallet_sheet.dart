@@ -118,7 +118,7 @@ class _WalletTopUpSheetState extends State<WalletTopUpSheet> {
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 </head>
 <body style="background:#0b1020;color:#f8fafc;font-family:sans-serif;text-align:center;padding:32px">
-<h3>Replica Studio AI Pro — ₹$_selectedAmount Top-Up</h3>
+<h3>ForgePilot AI — ₹$_selectedAmount Top-Up</h3>
 <p style="color:#94a3b8">Razorpay Key: $key</p>
 <button onclick="pay()" style="padding:14px 24px;border-radius:12px;border:none;background:#10b981;color:#042f2e;font-weight:800;font-size:15px">Pay ₹$_selectedAmount Now</button>
 <script>
@@ -238,8 +238,15 @@ function pay(){
                               ),
                             ),
                             Text(
-                              '${_wallet.buildsLeft} Builds Left (${_wallet.freeTrialsLeft} Free Trial • ₹${widget.config.buildPriceInr}/build)',
-                              style: const TextStyle(color: StudioColors.cyan, fontSize: 12),
+                              widget.config.sandboxFreeMode
+                                  ? '🆓 Free Sandbox Mode ON (₹0 charged per build)'
+                                  : '${_wallet.buildsLeft} Builds Left (₹${widget.config.buildPriceInr} only on AI GitHub push)',
+                              style: const TextStyle(color: StudioColors.cyan, fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 3),
+                            const Text(
+                              'Smart Guard: Templates & ZIP exports never deduct balance.',
+                              style: TextStyle(color: StudioColors.textMuted, fontSize: 10.5),
                             ),
                           ],
                         ),

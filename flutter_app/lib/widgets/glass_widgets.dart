@@ -69,13 +69,80 @@ class GlassCard extends StatelessWidget {
   }
 }
 
+class ForgePilotLogoMark extends StatelessWidget {
+  final double size;
+
+  const ForgePilotLogoMark({super.key, this.size = 20});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: Size.square(size),
+      painter: _ForgePilotHexPainter(),
+    );
+  }
+}
+
+class _ForgePilotHexPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final cx = w / 2;
+    final cy = h / 2;
+    final r = w * 0.45;
+
+    final hexPath = Path()
+      ..moveTo(cx, cy - r)
+      ..lineTo(cx + r * 0.866, cy - r * 0.5)
+      ..lineTo(cx + r * 0.866, cy + r * 0.5)
+      ..lineTo(cx, cy + r)
+      ..lineTo(cx - r * 0.866, cy + r * 0.5)
+      ..lineTo(cx - r * 0.866, cy - r * 0.5)
+      ..close();
+
+    final fillPaint = Paint()
+      ..color = const Color(0xFF042F2E)
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(hexPath, fillPaint);
+
+    final strokePaint = Paint()
+      ..color = const Color(0xFF022C22)
+      ..strokeWidth = (w * 0.08).clamp(1.2, 2.6)
+      ..style = PaintingStyle.stroke
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(hexPath, strokePaint);
+
+    final boltPath = Path()
+      ..moveTo(cx + r * 0.14, cy - r * 0.54)
+      ..lineTo(cx - r * 0.36, cy + r * 0.06)
+      ..lineTo(cx - r * 0.04, cy + r * 0.06)
+      ..lineTo(cx - r * 0.16, cy + r * 0.54)
+      ..lineTo(cx + r * 0.36, cy - r * 0.08)
+      ..lineTo(cx + r * 0.04, cy - r * 0.08)
+      ..close();
+
+    final boltPaint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xFF6EE7B7), Color(0xFF22D3EE)],
+      ).createShader(Rect.fromLTWH(0, 0, w, h))
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(boltPath, boltPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
 class GlowingProBadge extends StatelessWidget {
   const GlowingProBadge({super.key});
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           colors: [Color(0xFF10B981), Color(0xFF06B6D4)],
@@ -96,15 +163,15 @@ class GlowingProBadge extends StatelessWidget {
       child: const Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.auto_awesome, size: 15, color: Color(0xFF042F2E)),
+          ForgePilotLogoMark(size: 18),
           SizedBox(width: 6),
           Text(
-            'Replica Studio AI Pro',
+            'ForgePilot AI',
             style: TextStyle(
               color: Color(0xFF042F2E),
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w900,
               fontSize: 13,
-              letterSpacing: 0.2,
+              letterSpacing: 0.25,
             ),
           ),
         ],

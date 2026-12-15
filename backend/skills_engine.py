@@ -30,7 +30,7 @@ from ai_router import generate_with_fallback
 from pro_tools import contrast_audit, listing_lint, parity_audit, run_project_audits
 
 
-OTA_MANIFEST_VERSION = "4.0.0"
+OTA_MANIFEST_VERSION = "5.0.0"
 
 STAGES_MANIFEST: List[Dict[str, Any]] = [
     {
@@ -645,7 +645,7 @@ def _build_stage_prompt(
     ]
 
     system_prompt = (
-        "You are Replica Studio AI Pro, an autonomous clean-room full-stack software factory "
+        "You are ForgePilot AI, an autonomous clean-room full-stack software factory "
         "implementing the 11 Replica methodologies (recon, architect, design, build, backend, "
         "test, diff, entrepreneur, brand, launch, deploy).\n"
         "CRITICAL RULES:\n"
@@ -1146,7 +1146,7 @@ class _WorkspaceHomeState extends State<WorkspaceHome> {{
 }}
 """
             pubspec = f"""name: {bslug.replace('-', '_')}
-description: Clean-room mobile app built with Replica Studio AI Pro
+description: Clean-room mobile app built with ForgePilot AI
 version: 1.0.0+1
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -1424,7 +1424,7 @@ body{{margin:0;font-family:Inter,system-ui,sans-serif;background:#0b1020;color:#
             "| TXT | `_dmarc` | `v=DMARC1; p=none; rua=mailto:ops@example.com` |",
         ]
     )
-    readme_md = f"# {bname}\n\n{clean_idea}\n\nGenerated cleanly via **Replica Studio AI Pro** (11-stage autonomous software factory).\n"
+    readme_md = f"# {bname}\n\n{clean_idea}\n\nGenerated cleanly via **ForgePilot AI** (11-stage autonomous software factory).\n"
     return {
         "summary": f"Preflight complete: Parity {parity_score}/100, Contrast {'PASS' if contrast_ok else 'WARN'}, Brand Sweep {'CLEAN' if sweep_ok else 'DIRTY'}.",
         "markdown": deploy_md,
@@ -1581,7 +1581,7 @@ async def run_agent_followup(
     ]
 
     sys_prompt = (
-        "You are Replica Agent (AntiGem-style autonomous software engineer). "
+        "You are ForgePilot AI Agent (AntiGem-style autonomous software engineer). "
         "Apply the user's follow-up edit or feature request cleanly to the existing project files.\n"
         "Return ONLY valid JSON with keys:\n"
         '- "reply": concise markdown explanation of changes made\n'

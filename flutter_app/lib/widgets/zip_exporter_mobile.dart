@@ -12,7 +12,7 @@ Future<String> saveAndShareZipBytes(Uint8List bytes, String fileName) async {
   await Share.shareXFiles(
     [XFile(outPath)],
     subject: safe,
-    text: 'Project bundle exported from Replica Studio AI Pro',
+    text: 'Project bundle exported from ForgePilot AI',
   );
   return outPath;
 }

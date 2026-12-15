@@ -113,7 +113,7 @@ def _gh_headers(token: str) -> Dict[str, str]:
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "ReplicaStudioAIPro/2.0",
+        "User-Agent": "ForgePilotAI/5.0",
     }
 
 
@@ -122,9 +122,9 @@ async def push_project_to_github(
     repo_name: str,
     files: List[Dict[str, str]],
     owner: Optional[str] = None,
-    description: str = "Generated cleanly with Replica Studio AI Pro",
+    description: str = "Generated cleanly with ForgePilot AI",
     private: bool = False,
-    commit_message: str = "feat: push full Replica Studio AI Pro project",
+    commit_message: str = "feat: push full ForgePilot AI project",
 ) -> Dict[str, Any]:
     """Create or update a GitHub repo and push all files in one atomic commit."""
     tok = (token or os.environ.get("GITHUB_TOKEN") or "").strip()

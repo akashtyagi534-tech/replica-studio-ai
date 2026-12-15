@@ -1,4 +1,4 @@
-name: Build Replica Studio AI Pro APK & Test Backend
+name: Build ForgePilot AI APK & Test Backend
 
 on:
   push:
@@ -41,8 +41,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-replicastudio-${{ hashFiles('flutter_app/pubspec.yaml') }}
+          key: ${{ runner.os }}-gradle-forgepilot-${{ hashFiles('flutter_app/pubspec.yaml') }}
           restore-keys: |
+            ${{ runner.os }}-gradle-forgepilot-
             ${{ runner.os }}-gradle-replicastudio-
             ${{ runner.os }}-gradle-
       - name: Scaffold Gradle, Verify Android Rules, Test & Build Release APK
@@ -50,6 +51,7 @@ jobs:
         run: |
           cp android/app/src/main/AndroidManifest.xml /tmp/studio_AndroidManifest.xml
           cp android/app/src/main/kotlin/com/kavach/replicastudio/MainActivity.kt /tmp/studio_MainActivity.kt
+          cp -r android/app/src/main/res /tmp/studio_res
           cp web/index.html /tmp/studio_web_index.html
           cp web/manifest.json /tmp/studio_web_manifest.json
 
@@ -59,6 +61,7 @@ jobs:
           cp /tmp/studio_AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           mkdir -p android/app/src/main/kotlin/com/kavach/replicastudio
           cp /tmp/studio_MainActivity.kt android/app/src/main/kotlin/com/kavach/replicastudio/MainActivity.kt
+          cp -rf /tmp/studio_res/. android/app/src/main/res/
           cp /tmp/studio_web_index.html web/index.html
           cp /tmp/studio_web_manifest.json web/manifest.json
 
@@ -76,7 +79,55 @@ jobs:
           EOF
 
           python3 - << 'PYEOF'
-          import glob, re
+          import glob, math, os, re, struct, zlib
+
+          def write_png(path, size):
+              rows = []
+              cx = size / 2.0
+              cy = size / 2.0
+              r_outer = size * 0.40
+              r_inner = size * 0.31
+              for y in range(size):
+                  row = bytearray([0])
+                  for x in range(size):
+                      # Deep navy background gradient
+                      t = (x + y) / (2.0 * size)
+                      br = int(9 + (6 - 9) * t)
+                      bg = int(19 + (41 - 19) * t)
+                      bb = int(38 + (43 - 38) * t)
+                      dx = abs(x - cx)
+                      dy = abs(y - cy)
+                      # Pointy-top hexagon distance check
+                      hex_d = max(dx, dx * 0.5 + dy * 0.8660254)
+                      in_ring = r_inner <= hex_d <= r_outer * 0.8660254
+                      in_core = hex_d < r_inner
+                      # Simple centered spark diamond/bolt
+                      nx = (x - cx) / (size * 0.24)
+                      ny = (y - cy) / (size * 0.28)
+                      in_spark = (abs(nx) * 1.45 + abs(ny)) < 0.72 and not (nx > 0.08 and ny < -0.15)
+                      if in_spark:
+                          row.extend((110, 231, 183, 255))
+                      elif in_ring:
+                          # Emerald to cyan border
+                          et = y / float(size)
+                          row.extend((int(16 + (6 - 16) * et), int(185 + (182 - 185) * et), int(129 + (212 - 129) * et), 255))
+                      elif in_core:
+                          row.extend((4, 47, 46, 255))
+                      else:
+                          row.extend((br, bg, bb, 255))
+                  rows.append(bytes(row))
+              raw = zlib.compress(b''.join(rows), 6)
+              def chunk(tag, data):
+                  return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+              ihdr = struct.pack('>IIBBBBB', size, size, 8, 6, 0, 0, 0)
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              with open(path, 'wb') as f:
+                  f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', raw) + chunk(b'IEND', b''))
+
+          for folder, sz in [('mipmap-mdpi', 48), ('mipmap-hdpi', 72), ('mipmap-xhdpi', 96), ('mipmap-xxhdpi', 144), ('mipmap-xxxhdpi', 192)]:
+              write_png(f'android/app/src/main/res/{folder}/ic_launcher.png', sz)
+          for sz in (192, 512):
+              write_png(f'web/icons/Icon-{sz}.png', sz)
 
           for p in glob.glob('android/settings.gradle*'):
               with open(p, 'r') as f:
@@ -115,12 +166,12 @@ jobs:
           flutter test
           flutter build web --release
           flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons
-          cp build/app/outputs/flutter-apk/app-release.apk ../Replica-Studio-AI-Pro-arm64.apk
+          cp build/app/outputs/flutter-apk/app-release.apk ../ForgePilot-AI-arm64.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Replica-Studio-AI-Pro-arm64
-          path: Replica-Studio-AI-Pro-arm64.apk
+          name: ForgePilot-AI-arm64
+          path: ForgePilot-AI-arm64.apk
 
       - name: Extract Release Version
         id: meta
@@ -136,7 +187,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: Replica Studio AI Pro ${{ steps.meta.outputs.tag }}
+          name: ForgePilot AI ${{ steps.meta.outputs.tag }}
           make_latest: true
           generate_release_notes: true
-          files: Replica-Studio-AI-Pro-arm64.apk
+          files: ForgePilot-AI-arm64.apk

@@ -121,12 +121,13 @@ class StudioDatabase:
                         build_price_inr INTEGER NOT NULL DEFAULT 10,
                         free_trial_builds INTEGER NOT NULL DEFAULT 50,
                         initial_balance_inr INTEGER NOT NULL DEFAULT 500,
+                        sandbox_free_mode INTEGER NOT NULL DEFAULT 1,
                         upi_id TEXT NOT NULL DEFAULT 'akashtyagi534@okaxis',
-                        upi_payee_name TEXT NOT NULL DEFAULT 'Replica Studio AI Pro',
+                        upi_payee_name TEXT NOT NULL DEFAULT 'ForgePilot AI',
                         razorpay_key_id TEXT NOT NULL DEFAULT '',
                         ota_banner_text TEXT NOT NULL DEFAULT '',
-                        min_supported_version TEXT NOT NULL DEFAULT '4.0.0',
-                        latest_version TEXT NOT NULL DEFAULT '4.0.0',
+                        min_supported_version TEXT NOT NULL DEFAULT '5.0.0',
+                        latest_version TEXT NOT NULL DEFAULT '5.0.0',
                         kill_switch INTEGER NOT NULL DEFAULT 0,
                         owner_handle TEXT NOT NULL DEFAULT 'akashtyagi534-tech',
                         admin_pin TEXT NOT NULL DEFAULT 'ReplicaAdmin2026',
@@ -181,20 +182,22 @@ class StudioDatabase:
                 cols = [r["name"] for r in conn.execute("PRAGMA table_info(app_config)").fetchall()]
                 if "initial_balance_inr" not in cols:
                     conn.execute("ALTER TABLE app_config ADD COLUMN initial_balance_inr INTEGER NOT NULL DEFAULT 500")
+                if "sandbox_free_mode" not in cols:
+                    conn.execute("ALTER TABLE app_config ADD COLUMN sandbox_free_mode INTEGER NOT NULL DEFAULT 1")
                 existing_cfg = conn.execute("SELECT id FROM app_config WHERE id = 1").fetchone()
                 if existing_cfg is None:
                     conn.execute(
                         """
                         INSERT INTO app_config (
                             id, build_price_inr, free_trial_builds, initial_balance_inr,
-                            upi_id, upi_payee_name, razorpay_key_id, ota_banner_text,
-                            min_supported_version, latest_version, kill_switch,
-                            owner_handle, admin_pin, updated_at
-                        ) VALUES (1, 10, 50, 500, ?, ?, ?, '', '4.0.0', '4.0.0', 0, 'akashtyagi534-tech', ?, ?)
+                            sandbox_free_mode, upi_id, upi_payee_name, razorpay_key_id,
+                            ota_banner_text, min_supported_version, latest_version,
+                            kill_switch, owner_handle, admin_pin, updated_at
+                        ) VALUES (1, 10, 50, 500, 1, ?, ?, ?, '', '5.0.0', '5.0.0', 0, 'akashtyagi534-tech', ?, ?)
                         """,
                         (
                             os.environ.get("REPLICA_OWNER_UPI", "akashtyagi534@okaxis"),
-                            os.environ.get("REPLICA_UPI_PAYEE", "Replica Studio AI Pro"),
+                            os.environ.get("REPLICA_UPI_PAYEE", "ForgePilot AI"),
                             os.environ.get("RAZORPAY_KEY_ID", ""),
                             os.environ.get("REPLICA_ADMIN_PIN", "ReplicaAdmin2026"),
                             utc_now(),
@@ -468,12 +471,13 @@ class StudioDatabase:
                         "build_price_inr": 10,
                         "free_trial_builds": 50,
                         "initial_balance_inr": 500,
+                        "sandbox_free_mode": True,
                         "upi_id": "akashtyagi534@okaxis",
-                        "upi_payee_name": "Replica Studio AI Pro",
+                        "upi_payee_name": "ForgePilot AI",
                         "razorpay_key_id": "",
                         "ota_banner_text": "",
-                        "min_supported_version": "4.0.0",
-                        "latest_version": "4.0.0",
+                        "min_supported_version": "5.0.0",
+                        "latest_version": "5.0.0",
                         "kill_switch": False,
                         "owner_handle": "akashtyagi534-tech",
                         "updated_at": utc_now(),
@@ -483,6 +487,7 @@ class StudioDatabase:
                     "build_price_inr": int(row["build_price_inr"]),
                     "free_trial_builds": int(row["free_trial_builds"]),
                     "initial_balance_inr": int(row_dict.get("initial_balance_inr", 500)),
+                    "sandbox_free_mode": bool(row_dict.get("sandbox_free_mode", 1)),
                     "upi_id": row["upi_id"],
                     "upi_payee_name": row["upi_payee_name"],
                     "razorpay_key_id": row["razorpay_key_id"],
@@ -522,12 +527,13 @@ class StudioDatabase:
                 build_price = max(0, int(updates.get("build_price_inr", current.get("build_price_inr", 10))))
                 free_trials = max(0, int(updates.get("free_trial_builds", current.get("free_trial_builds", 50))))
                 init_bal = max(0, int(updates.get("initial_balance_inr", current.get("initial_balance_inr", 500))))
+                sandbox_free = 1 if bool(updates.get("sandbox_free_mode", bool(current.get("sandbox_free_mode", 1)))) else 0
                 upi_id = str(updates.get("upi_id", current.get("upi_id", "akashtyagi534@okaxis"))).strip()
-                upi_payee = str(updates.get("upi_payee_name", current.get("upi_payee_name", "Replica Studio AI Pro"))).strip()
+                upi_payee = str(updates.get("upi_payee_name", current.get("upi_payee_name", "ForgePilot AI"))).strip()
                 rzp_key = str(updates.get("razorpay_key_id", current.get("razorpay_key_id", ""))).strip()
                 banner = str(updates.get("ota_banner_text", current.get("ota_banner_text", ""))).strip()
-                min_ver = str(updates.get("min_supported_version", current.get("min_supported_version", "4.0.0"))).strip()
-                latest_ver = str(updates.get("latest_version", current.get("latest_version", "4.0.0"))).strip()
+                min_ver = str(updates.get("min_supported_version", current.get("min_supported_version", "5.0.0"))).strip()
+                latest_ver = str(updates.get("latest_version", current.get("latest_version", "5.0.0"))).strip()
                 kill_sw = 1 if bool(updates.get("kill_switch", bool(current.get("kill_switch", 0)))) else 0
                 new_pin = str(updates.get("new_admin_pin") or "").strip() or current.get("admin_pin", "ReplicaAdmin2026")
                 conn.execute(
@@ -536,6 +542,7 @@ class StudioDatabase:
                         build_price_inr = ?,
                         free_trial_builds = ?,
                         initial_balance_inr = ?,
+                        sandbox_free_mode = ?,
                         upi_id = ?,
                         upi_payee_name = ?,
                         razorpay_key_id = ?,
@@ -551,6 +558,7 @@ class StudioDatabase:
                         build_price,
                         free_trials,
                         init_bal,
+                        sandbox_free,
                         upi_id,
                         upi_payee,
                         rzp_key,
@@ -779,16 +787,33 @@ class StudioDatabase:
         wallet = self.get_or_create_wallet(uid)
         return {"ok": True, "credited_inr": credit_amt, "code": clean_code, "wallet": wallet}
 
-    def charge_build(self, user_id: str) -> Dict[str, Any]:
+    def charge_build(self, user_id: str, used_real_ai: bool = True) -> Dict[str, Any]:
         uid = (user_id or "default_device").strip()[:80]
         wallet = self.get_or_create_wallet(uid)
         cfg = self.get_public_config()
         price = max(0, int(cfg["build_price_inr"]))
+        sandbox_free = bool(cfg.get("sandbox_free_mode", True))
         now = utc_now()
         with self._lock:
             conn = self._connect()
             try:
-                if wallet["free_trials_left"] > 0:
+                if sandbox_free or not used_real_ai:
+                    reason = (
+                        "Sandbox Free Mode Build (₹0)"
+                        if sandbox_free
+                        else "On-Device Template Build (₹0)"
+                    )
+                    conn.execute(
+                        "UPDATE wallets SET total_builds = total_builds + 1, updated_at = ? WHERE user_id = ?",
+                        (now, uid),
+                    )
+                    conn.execute(
+                        "INSERT INTO wallet_ledger (user_id, delta_inr, reason, created_at) VALUES (?, 0, ?, ?)",
+                        (uid, reason, now),
+                    )
+                    charged = 0
+                    used_trial = False
+                elif wallet["free_trials_left"] > 0:
                     conn.execute(
                         "UPDATE wallets SET free_trials_left = free_trials_left - 1, total_builds = total_builds + 1, updated_at = ? WHERE user_id = ?",
                         (now, uid),
@@ -805,7 +830,7 @@ class StudioDatabase:
                         (price, now, uid),
                     )
                     conn.execute(
-                        "INSERT INTO wallet_ledger (user_id, delta_inr, reason, created_at) VALUES (?, ?, '11-Stage App Build', ?)",
+                        "INSERT INTO wallet_ledger (user_id, delta_inr, reason, created_at) VALUES (?, ?, 'AI GitHub Build & Push', ?)",
                         (uid, -price, now),
                     )
                     charged = price
@@ -821,6 +846,7 @@ class StudioDatabase:
             "ok": True,
             "charged_inr": charged,
             "used_free_trial": used_trial,
+            "sandbox_free_mode": sandbox_free,
             "wallet": self.get_or_create_wallet(uid),
         }
 

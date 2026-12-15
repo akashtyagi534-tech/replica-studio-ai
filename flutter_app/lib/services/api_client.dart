@@ -202,7 +202,7 @@ class StudioApiClient {
           headers: _jsonHeaders,
           body: jsonEncode({
             'project_id': projectId,
-            'repo_name': repoName.trim().isEmpty ? 'replica-studio-project' : repoName.trim(),
+            'repo_name': repoName.trim().isEmpty ? 'forgepilot-project' : repoName.trim(),
             'files': files.map((f) => f.toJson()).toList(),
           }),
         )

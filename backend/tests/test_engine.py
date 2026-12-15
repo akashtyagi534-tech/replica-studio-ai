@@ -250,10 +250,24 @@ class CoreEngineTests(unittest.TestCase):
         wallet = self.db.get_or_create_wallet(uid)
         self.assertEqual(wallet["balance_inr"], 500)
         self.assertEqual(wallet["builds_available"], 50)
+        self.assertTrue(self.db.get_public_config()["sandbox_free_mode"])
 
-        # Build deducts ₹10 from ₹500 welcome balance
-        c1 = self.db.charge_build(uid)
+        # Sandbox Free Mode defaults ON: charging deducts ₹0
+        s0 = self.db.charge_build(uid, used_real_ai=True)
+        self.assertEqual(s0["charged_inr"], 0)
+        self.assertTrue(s0["sandbox_free_mode"])
+        self.assertEqual(s0["wallet"]["balance_inr"], 500)
+
+        # Turn Sandbox Mode OFF -> template builds (used_real_ai=False) STILL deduct ₹0
+        self.db.update_admin_config({"sandbox_free_mode": False})
+        t0 = self.db.charge_build(uid, used_real_ai=False)
+        self.assertEqual(t0["charged_inr"], 0)
+        self.assertEqual(t0["wallet"]["balance_inr"], 500)
+
+        # Real AI build when Sandbox Mode OFF deducts ₹10 from ₹500 welcome balance
+        c1 = self.db.charge_build(uid, used_real_ai=True)
         self.assertFalse(c1["used_free_trial"])
+        self.assertFalse(c1["sandbox_free_mode"])
         self.assertEqual(c1["charged_inr"], 10)
         self.assertEqual(c1["wallet"]["balance_inr"], 490)
 

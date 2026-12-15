@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+
 import '../models/studio_models.dart';
+import '../services/tts_service.dart';
 import 'glass_widgets.dart';
 
 class AgentFeedWorkspace extends StatefulWidget {
@@ -10,6 +12,9 @@ class AgentFeedWorkspace extends StatefulWidget {
   final String activeStatusLabel;
   final ValueChanged<String> onToggleExpanded;
   final ValueChanged<String> onQuickPrompt;
+  final VoidCallback? onOpenSettings;
+  final Future<void> Function(String url)? onOpenUrl;
+  final Future<Map<String, String>> Function(String owner, String repo)? onRefreshGithubBuild;
 
   const AgentFeedWorkspace({
     super.key,
@@ -20,6 +25,9 @@ class AgentFeedWorkspace extends StatefulWidget {
     required this.activeStatusLabel,
     required this.onToggleExpanded,
     required this.onQuickPrompt,
+    this.onOpenSettings,
+    this.onOpenUrl,
+    this.onRefreshGithubBuild,
   });
 
   @override
@@ -28,6 +36,8 @@ class AgentFeedWorkspace extends StatefulWidget {
 
 class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
   final _scrollCtrl = ScrollController();
+  final Map<String, Map<String, String>> _ghTrackerState = {};
+  final Set<String> _refreshingIds = {};
 
   @override
   void didUpdateWidget(covariant AgentFeedWorkspace oldWidget) {
@@ -49,6 +59,23 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
   void dispose() {
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _refreshTracker(AgentFeedItem item) async {
+    final fetcher = widget.onRefreshGithubBuild;
+    if (fetcher == null) return;
+    final owner = item.actionData['owner'] ?? '';
+    final repo = item.actionData['repo'] ?? '';
+    if (owner.isEmpty || repo.isEmpty) return;
+
+    setState(() => _refreshingIds.add(item.id));
+    try {
+      final res = await fetcher(owner, repo);
+      if (!mounted) return;
+      setState(() => _ghTrackerState[item.id] = res);
+    } finally {
+      if (mounted) setState(() => _refreshingIds.remove(item.id));
+    }
   }
 
   @override
@@ -77,7 +104,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Replica Autonomous Agent • Stage ${widget.completedStages}/${widget.totalStages}',
+                        'ForgePilot Autonomous Agent • Stage ${widget.completedStages}/${widget.totalStages}',
                         style: const TextStyle(
                           color: StudioColors.cyan,
                           fontWeight: FontWeight.w800,
@@ -120,12 +147,15 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
           const SizedBox(height: 8),
         ],
         Expanded(
-          child: ListView.separated(
-            controller: _scrollCtrl,
-            padding: const EdgeInsets.only(bottom: 12),
-            itemCount: widget.feedItems.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 8),
-            itemBuilder: (_, idx) => _buildFeedCard(widget.feedItems[idx]),
+          child: ValueListenableBuilder<String?>(
+            valueListenable: VoiceReadAloudService.instance.speakingItemId,
+            builder: (context, speakingId, _) => ListView.separated(
+              controller: _scrollCtrl,
+              padding: const EdgeInsets.only(bottom: 12),
+              itemCount: widget.feedItems.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 8),
+              itemBuilder: (_, idx) => _buildFeedCard(widget.feedItems[idx], speakingId),
+            ),
           ),
         ),
       ],
@@ -148,11 +178,11 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
             children: [
               const Row(
                 children: [
-                  Icon(Icons.smart_toy_rounded, color: StudioColors.emerald, size: 20),
+                  ForgePilotLogoMark(size: 22),
                   SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'AntiGem Autonomous Agent Workspace',
+                      'ForgePilot AI Agent Workspace',
                       style: TextStyle(
                         color: StudioColors.textPrimary,
                         fontWeight: FontWeight.w800,
@@ -164,8 +194,8 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Pick an installed app, select a local .apk file, enter a website URL, or send a prompt below. '
-                'Replica Agent executes all 11 skills automatically (Recon → Build → Brand → Deploy) and streams live tool cards here.',
+                'Pick an installed app, select a local .apk file, enter a website URL, or send a voice/text prompt below. '
+                'ForgePilot Agent executes all 11 skills automatically (Recon → Build → Brand → Deploy) and posts a detailed execution report here.',
                 style: TextStyle(color: StudioColors.textMuted, fontSize: 12.5, height: 1.45),
               ),
               const SizedBox(height: 12),
@@ -211,7 +241,50 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
     );
   }
 
-  Widget _buildFeedCard(AgentFeedItem item) {
+  Widget _buildSpeakChip(AgentFeedItem item, bool isSpeaking) {
+    final speechText = item.markdown.isNotEmpty ? item.markdown : '${item.title}. ${item.subtitle}';
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: () => VoiceReadAloudService.instance.toggleSpeak(item.id, speechText),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: isSpeaking
+              ? StudioColors.danger.withOpacity(0.18)
+              : StudioColors.cyan.withOpacity(0.12),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: isSpeaking
+                ? StudioColors.danger.withOpacity(0.55)
+                : StudioColors.cyan.withOpacity(0.35),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isSpeaking ? Icons.stop_rounded : Icons.volume_up_rounded,
+              size: 13,
+              color: isSpeaking ? StudioColors.danger : StudioColors.cyan,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              isSpeaking ? 'Stop' : 'Listen',
+              style: TextStyle(
+                color: isSpeaking ? StudioColors.danger : StudioColors.cyan,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFeedCard(AgentFeedItem item, String? speakingId) {
+    final isSpeaking = speakingId == item.id;
+
     if (item.kind == AgentFeedKind.user) {
       return Align(
         alignment: Alignment.centerRight,
@@ -313,13 +386,26 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                 const Divider(color: Colors.white12, height: 14),
                 MarkdownSectionView(markdown: item.markdown),
               ],
+              if (item.actionType == 'open_settings' && widget.onOpenSettings != null) ...[
+                const SizedBox(height: 8),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: StudioColors.warning,
+                    foregroundColor: const Color(0xFF042F2E),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: widget.onOpenSettings,
+                  icon: const Icon(Icons.settings_rounded, size: 15),
+                  label: const Text('⚙️ Add Keys Now', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+                ),
+              ],
             ],
           ),
         ),
       );
     }
 
-    // Assistant markdown reply
+    // Assistant detailed report / chat card
     return GlassCard(
       borderColor: StudioColors.cyan.withOpacity(0.42),
       child: Column(
@@ -327,7 +413,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
         children: [
           Row(
             children: [
-              const Icon(Icons.auto_awesome, size: 15, color: StudioColors.cyan),
+              const ForgePilotLogoMark(size: 16),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
@@ -339,9 +425,11 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                   ),
                 ),
               ),
-              if (item.provider.isNotEmpty)
+              _buildSpeakChip(item, isSpeaking),
+              if (item.provider.isNotEmpty) ...[
+                const SizedBox(width: 6),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(
                     color: StudioColors.emerald.withOpacity(0.14),
                     borderRadius: BorderRadius.circular(999),
@@ -355,12 +443,170 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                     ),
                   ),
                 ),
+              ],
             ],
           ),
           if (item.markdown.isNotEmpty) ...[
             const Divider(color: Colors.white12, height: 14),
             MarkdownSectionView(markdown: item.markdown),
           ],
+          if (item.actionType == 'open_settings' && widget.onOpenSettings != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: StudioColors.warning.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: StudioColors.warning.withOpacity(0.45)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.key_rounded, color: StudioColors.warning, size: 18),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Add Gemini / DeepSeek or GitHub Token for real AI builds & 1-tap APK deployment.',
+                      style: TextStyle(color: StudioColors.textPrimary, fontSize: 11.5),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: StudioColors.warning,
+                      foregroundColor: const Color(0xFF042F2E),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    ),
+                    onPressed: widget.onOpenSettings,
+                    child: const Text('⚙️ Add Keys Now', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (item.actionType == 'github_tracker') _buildGithubTrackerCard(item),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGithubTrackerCard(AgentFeedItem item) {
+    final live = _ghTrackerState[item.id];
+    final refreshing = _refreshingIds.contains(item.id);
+    final repoUrl = item.actionData['repo_url'] ?? '';
+    final actionsUrl = live?['actions_url'] ?? item.actionData['actions_url'] ?? '$repoUrl/actions';
+    final releasesUrl = item.actionData['releases_url'] ?? '$repoUrl/releases';
+    final apkUrl = live?['apk_url']?.isNotEmpty == true ? live!['apk_url']! : releasesUrl;
+    final apkName = live?['apk_name'] ?? '';
+    final releaseTag = live?['release_tag'] ?? '';
+    final status = live?['status'] ?? 'triggered';
+    final conclusion = live?['conclusion'] ?? '';
+
+    final statusLabel = conclusion.isNotEmpty
+        ? '$status ($conclusion)'
+        : status;
+    final isReady = apkName.isNotEmpty || conclusion == 'success';
+
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: StudioColors.emerald.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: StudioColors.emerald.withOpacity(0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.android_rounded, size: 17, color: StudioColors.emerald),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Live GitHub APK Build Tracker',
+                  style: TextStyle(
+                    color: StudioColors.emerald,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: (isReady ? StudioColors.emerald : StudioColors.cyan).withOpacity(0.16),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    color: isReady ? StudioColors.emerald : StudioColors.cyan,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            apkName.isNotEmpty
+                ? 'Ready: $apkName ($releaseTag)'
+                : 'GitHub Actions compiles your APK in ~3 min. Refresh or open Releases below:',
+            style: const TextStyle(color: StudioColors.textMuted, fontSize: 11.5),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: StudioColors.emerald,
+                  foregroundColor: const Color(0xFF042F2E),
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                ),
+                onPressed: widget.onOpenUrl == null ? null : () => widget.onOpenUrl!(apkUrl),
+                icon: const Icon(Icons.install_mobile_rounded, size: 16),
+                label: Text(
+                  apkName.isNotEmpty
+                      ? '📲 Download $apkName'
+                      : '📲 Check / Download Built APK',
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5),
+                ),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: StudioColors.cyan,
+                  side: BorderSide(color: StudioColors.cyan.withOpacity(0.45)),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                ),
+                onPressed: widget.onOpenUrl == null ? null : () => widget.onOpenUrl!(actionsUrl),
+                icon: const Icon(Icons.build_circle_outlined, size: 15),
+                label: const Text('Actions Build', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: StudioColors.textPrimary,
+                  side: const BorderSide(color: Colors.white24),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                ),
+                onPressed: refreshing ? null : () => _refreshTracker(item),
+                icon: refreshing
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.cyan),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 15),
+                label: Text(
+                  refreshing ? 'Checking...' : 'Refresh Status',
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
