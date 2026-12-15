@@ -9,7 +9,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('Replica Studio AI Pro'), findsOneWidget);
-    expect(find.text('1. Recon'), findsOneWidget);
+    expect(find.text('1. Recon'), findsNWidgets(2));
     expect(find.text('Stage Output'), findsOneWidget);
     expect(find.text('Live Preview'), findsOneWidget);
     expect(find.text('📤 Push Full Project to My GitHub'), findsOneWidget);
