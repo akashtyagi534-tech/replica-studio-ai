@@ -12,34 +12,43 @@ import 'package:replicastudio/widgets/glass_widgets.dart';
 
 void main() {
   testWidgets(
-      'ForgePilot AI v5.2 renders custom logo, OTA Sync, Sandbox Wallet, Interactive Setup & Upgrader CTA',
+      'ForgePilot AI v5.2 Antigravity UI renders 2-Question Setup Wizard, Telemetry Bar, Wallet & Action Chips',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const ForgePilotApp());
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 
-    expect(find.text('ForgePilot AI'), findsOneWidget);
+    // Antigravity-style header, status & wallet
+    expect(find.text('ForgePilot AI — Autonomous App Factory'), findsOneWidget);
     expect(find.byType(ForgePilotLogoMark), findsAtLeastNWidgets(1));
     expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
-    expect(find.textContaining('Sandbox Free ON'), findsOneWidget);
-    expect(find.text('👑 Admin'), findsOneWidget);
-    expect(find.text('📱 Your Installed Apps'), findsOneWidget);
-    expect(find.text('📂 Pick APK'), findsOneWidget);
-    expect(find.text('🚀 BUILD & UPGRADE APP (ALL 11 STAGES)'), findsOneWidget);
+    expect(find.textContaining('Wallet: ₹500'), findsOneWidget);
 
-    // Cluttered 11 stage pills & manual Run Stage button remain removed
-    expect(find.text('Run Stage'), findsNothing);
-    expect(find.text('1. Recon'), findsNothing);
+    // 2-question Antigravity setup wizard (1 of 2 -> 2 of 2) & telemetry bar
+    expect(find.text('ForgePilot AI has 2 questions'), findsOneWidget);
+    expect(find.text('• 1 of 2'), findsOneWidget);
+    expect(find.text('Continue Setup (1 of 2)'), findsOneWidget);
+    expect(find.textContaining('Quick Setup: Paste GitHub Token / Gemini Key'), findsOneWidget);
+    expect(find.text('Working'), findsOneWidget);
+    expect(find.text('ForgePilot AI Agent Workspace'), findsOneWidget);
 
-    // Credential Setup Wizard + Agent Feed + Voice read-aloud toggle + GitHub/ZIP bar
+    // Interactive wizard step 1 -> step 2 transition
+    await tester.ensureVisible(find.text('Continue Setup (1 of 2)'));
+    await tester.tap(find.text('Continue Setup (1 of 2)'));
+    await tester.pump();
+    expect(find.text('• 2 of 2'), findsOneWidget);
+    expect(find.text('Finish Setup (2 of 2)'), findsOneWidget);
+
+    // Spacious bottom composer + quick action chips (with zero fake Android bezel/status bar)
+    expect(find.byIcon(Icons.volume_off_rounded), findsOneWidget);
+    expect(find.text('🚀 RUN 11-STAGE UPGRADE'), findsOneWidget);
+    expect(find.text('📦 Pick Installed App'), findsOneWidget);
+    expect(find.text('📂 Pick APK File'), findsOneWidget);
+    expect(find.text('📤 Push to GitHub'), findsOneWidget);
+    expect(find.text('👑 Admin Console'), findsOneWidget);
     expect(find.text('Agent Feed'), findsOneWidget);
     expect(find.text('Live Preview'), findsOneWidget);
-    expect(find.textContaining('Quick Credentials Setup'), findsOneWidget);
-    expect(find.text('ForgePilot AI Agent Workspace'), findsOneWidget);
-    expect(find.byIcon(Icons.volume_off_rounded), findsOneWidget);
-    expect(find.text('📤 Push Full Project to My GitHub'), findsOneWidget);
-    expect(find.text('📦 Download Project ZIP'), findsOneWidget);
   });
 
   test('Smart Wallet Guard never deducts in Sandbox Mode or template runs; charges ₹10 only on AI push when Paid Mode is ON',
@@ -50,11 +59,9 @@ void main() {
     expect(wallet.balanceInr, equals(500));
     expect(wallet.buildsLeft, equals(50));
 
-    // 1. Default Sandbox Free Mode ON -> ₹0 deducted even for Real AI
     final afterSandbox = await walletSvc.chargeForBuild(backendUrl: '', usedRealAi: true);
     expect(afterSandbox.balanceInr, equals(500));
 
-    // 2. Turn Sandbox OFF -> Template builds (usedRealAi: false) STILL deduct ₹0
     final paidCfg = RemotePublicConfig.defaults();
     await walletSvc.saveCachedConfig(
       RemotePublicConfig(
@@ -75,7 +82,6 @@ void main() {
     final afterTemplate = await walletSvc.chargeForBuild(backendUrl: '', usedRealAi: false);
     expect(afterTemplate.balanceInr, equals(500));
 
-    // 3. Sandbox OFF + Real AI push -> deducts ₹10 cleanly
     final afterPaidPush = await walletSvc.chargeForBuild(backendUrl: '', usedRealAi: true);
     expect(afterPaidPush.balanceInr, equals(490));
 

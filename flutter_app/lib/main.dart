@@ -104,6 +104,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   bool _chatSending = false;
   bool _autoSpeak = false;
   bool _usedRealAiInCurrentProject = false;
+  bool _showTargetConfigBar = false;
   int _agentCompletedCount = 0;
   String _agentStatusLabel = '';
   bool _pushingGitHub = false;
@@ -1327,85 +1328,83 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         },
       ),
       body: Container(
-        decoration: const BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment(0.8, -0.9),
-            radius: 1.3,
-            colors: [Color(0xFF12243F), StudioColors.navyBg],
-          ),
-        ),
+        color: StudioColors.navyBg,
         child: SafeArea(
           child: Column(
             children: [
               _buildTopHeader(),
+              _buildTelemetryStrip(),
               if (_pendingApkUpdate != null) _buildApkUpdateBanner(),
-              _buildWalletAndAdminStrip(),
               if (_remoteConfig.otaBannerText.trim().isNotEmpty) _buildOtaBanner(),
-              Expanded(
-                child: NestedScrollView(
-                  headerSliverBuilder: (context, innerBoxIsScrolled) => [
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: Column(
-                          children: [
-                            _buildCommandCard(),
-                            const SizedBox(height: 8),
-                            _buildWorkspaceTabs(),
-                            const SizedBox(height: 8),
-                          ],
-                        ),
-                      ),
-                    ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+                child: Column(
+                  children: [
+                    _buildWorkspaceTabs(),
+                    if (_showTargetConfigBar) ...[
+                      const SizedBox(height: 6),
+                      _buildCompactTargetConfigBar(),
+                    ],
+                    if (_installedApps.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      _buildCompactInstalledAppsStrip(),
+                    ],
                   ],
-                  body: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: TabBarView(
-                      controller: _tabController,
-                      children: [
-                        AgentFeedWorkspace(
-                          feedItems: _agentFeed,
-                          vaultSettings: _settings,
-                          isRunning: _runningAll,
-                          completedStages: _agentCompletedCount,
-                          totalStages: _skills.length,
-                          activeStatusLabel: _agentStatusLabel,
-                          onToggleExpanded: (id) {
-                            setState(() {
-                              final idx = _agentFeed.indexWhere((e) => e.id == id);
-                              if (idx >= 0) {
-                                _agentFeed[idx] =
-                                    _agentFeed[idx].copyWith(expanded: !_agentFeed[idx].expanded);
-                              }
-                            });
-                          },
-                          onQuickPrompt: (prompt) {
-                            _targetCtrl.text = prompt;
-                            _autoSuggestRepoName(prompt);
-                            _runFull11StagePipeline();
-                          },
-                          onOpenSettings: () => _scaffoldKey.currentState?.openEndDrawer(),
-                          onOpenUrl: _openExternalUrl,
-                          onViewFile: (path) {
-                            setState(() => _selectedFilePath = path);
-                            _tabController.animateTo(1);
-                          },
-                          onRefreshGithubBuild: (owner, repo) => _directEngine.fetchGitHubBuildStatus(
-                            owner: owner,
-                            repo: repo,
-                            token: _settings.githubToken,
-                          ),
-                          onDeployRailway: _deployBackendToRailway,
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: TabBarView(
+                    controller: _tabController,
+                    children: [
+                      AgentFeedWorkspace(
+                        feedItems: _agentFeed,
+                        vaultSettings: _settings,
+                        activeTargetLabel: _extractedApkMeta?.appName.isNotEmpty == true
+                            ? _extractedApkMeta!.appName
+                            : _targetCtrl.text.trim(),
+                        isRunning: _runningAll,
+                        completedStages: _agentCompletedCount,
+                        totalStages: _skills.length,
+                        activeStatusLabel: _agentStatusLabel,
+                        onToggleExpanded: (id) {
+                          setState(() {
+                            final idx = _agentFeed.indexWhere((e) => e.id == id);
+                            if (idx >= 0) {
+                              _agentFeed[idx] =
+                                  _agentFeed[idx].copyWith(expanded: !_agentFeed[idx].expanded);
+                            }
+                          });
+                        },
+                        onQuickPrompt: (prompt) {
+                          _targetCtrl.text = prompt;
+                          _autoSuggestRepoName(prompt);
+                          _runFull11StagePipeline();
+                        },
+                        onOpenSettings: () => _scaffoldKey.currentState?.openEndDrawer(),
+                        onQuickPasteKeys: _openQuickKeysDialog,
+                        onRunUpgradePipeline: () => _runFull11StagePipeline(),
+                        onOpenUrl: _openExternalUrl,
+                        onViewFile: (path) {
+                          setState(() => _selectedFilePath = path);
+                          _tabController.animateTo(1);
+                        },
+                        onRefreshGithubBuild: (owner, repo) => _directEngine.fetchGitHubBuildStatus(
+                          owner: owner,
+                          repo: repo,
+                          token: _settings.githubToken,
                         ),
-                        CodeTreeEditorWorkspace(
-                          files: _files,
-                          selectedPath: _selectedFilePath,
-                          onSelectPath: (p) => setState(() => _selectedFilePath = p),
-                          onUpdateFile: _saveEditedFile,
-                        ),
-                        _buildLivePreviewTab(),
-                      ],
-                    ),
+                        onDeployRailway: _deployBackendToRailway,
+                      ),
+                      CodeTreeEditorWorkspace(
+                        files: _files,
+                        selectedPath: _selectedFilePath,
+                        onSelectPath: (p) => setState(() => _selectedFilePath = p),
+                        onUpdateFile: _saveEditedFile,
+                      ),
+                      _buildLivePreviewTab(),
+                    ],
                   ),
                 ),
               ),
@@ -1418,59 +1417,279 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     );
   }
 
-  Widget _buildTopHeader() {
-    final statusText = _health.online
-        ? '🟢 Railway Connected'
-        : (_settings.configuredKeyCount > 0 ? '🟢 Direct AI Ready' : '🟢 Direct Studio');
-    const statusColor = StudioColors.emerald;
+  Future<void> _openQuickKeysDialog() async {
+    final ghCtrl = TextEditingController(text: _settings.githubToken);
+    final gemCtrl = TextEditingController(text: _settings.geminiKey);
+    final dsCtrl = TextEditingController(text: _settings.deepseekKey);
+    final rwCtrl = TextEditingController(text: _settings.railwayToken);
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-      child: Row(
-        children: [
-          const GlowingProBadge(),
-          const Spacer(),
-          InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: _refreshHealthAndConfig,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: StudioColors.glassSurface,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: statusColor.withOpacity(0.45)),
-              ),
-              child: Text(
-                statusText,
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: statusColor,
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: StudioColors.glassSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: StudioColors.borderSlate),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.vpn_key_rounded, color: StudioColors.cyan, size: 19),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text('Quick Setup: Paste Keys', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: ghCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'GitHub PAT (repo + workflow)',
+                  hintText: 'ghp_... or github_pat_...',
+                  isDense: true,
                 ),
               ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: gemCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Free Gemini API Key',
+                  hintText: 'AIza...',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: dsCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'DeepSeek API Key (Optional)',
+                  hintText: 'sk-...',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: rwCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Railway API Token (Optional)',
+                  hintText: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: () => _openExternalUrl(RailwayDeployService.githubCreateTokenUrl),
+                    child: const Text('Create GitHub PAT ↗', style: TextStyle(fontSize: 11.5)),
+                  ),
+                  TextButton(
+                    onPressed: () => _openExternalUrl(RailwayDeployService.geminiApiKeyUrl),
+                    child: const Text('Get Gemini Key ↗', style: TextStyle(fontSize: 11.5)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: StudioColors.bluePrimary,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () async {
+              var ghOwner = _settings.githubOwner;
+              final ghToken = ghCtrl.text.trim();
+              if (ghToken.isNotEmpty) {
+                final chk = await _railwayDeploy.validateGitHubToken(ghToken);
+                if (chk.valid && chk.login.isNotEmpty) ghOwner = chk.login;
+              }
+              final updated = _settings.copyWith(
+                githubToken: ghToken,
+                githubOwner: ghOwner,
+                geminiKey: gemCtrl.text.trim(),
+                deepseekKey: dsCtrl.text.trim(),
+                railwayToken: rwCtrl.text.trim(),
+              );
+              await _vault.saveSettings(updated);
+              if (ctx.mounted) Navigator.of(ctx).pop();
+              if (!mounted) return;
+              setState(() => _settings = updated);
+              await _refreshHealthAndConfig();
+              _toast('Keys saved${ghToken.isNotEmpty ? " (@$ghOwner)" : ""}!');
+            },
+            child: const Text('Save & Verify'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTopHeader() {
+    final hasAi = _settings.configuredKeyCount > 0;
+    final hasGh = _settings.githubToken.trim().isNotEmpty;
+    final statusText = _health.online
+        ? 'Railway Connected'
+        : (hasAi && hasGh
+            ? 'Direct AI + GitHub Ready'
+            : (hasAi ? 'Direct AI Ready' : 'Direct Studio'));
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => setState(() => _showTargetConfigBar = !_showTargetConfigBar),
+            child: const Padding(
+              padding: EdgeInsets.all(4),
+              child: Icon(Icons.menu_rounded, color: StudioColors.textPrimary, size: 22),
             ),
           ),
-          const SizedBox(width: 4),
-          IconButton(
-            tooltip: '🔄 Sync Latest Skills & OTA',
-            style: IconButton.styleFrom(
-              backgroundColor: StudioColors.glassSurface,
-              side: BorderSide(color: Colors.white.withOpacity(0.12)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    ForgePilotLogoMark(size: 18),
+                    SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'ForgePilot AI — Autonomous App Factory',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: StudioColors.textPrimary,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: _refreshHealthAndConfig,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: StudioColors.emerald.withOpacity(0.14),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: StudioColors.emerald.withOpacity(0.42)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: const BoxDecoration(
+                                color: StudioColors.emerald,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              statusText,
+                              style: const TextStyle(
+                                color: Color(0xFF6EE7B7),
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: _openWalletSheet,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: StudioColors.warning.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: StudioColors.warning.withOpacity(0.4)),
+                        ),
+                        child: Text(
+                          _remoteConfig.sandboxFreeMode
+                              ? '💰 Wallet: ₹${_wallet.balanceInr} (Sandbox Free)'
+                              : '💰 Wallet: ₹${_wallet.balanceInr} (${_wallet.buildsLeft} Builds)',
+                          style: const TextStyle(
+                            color: StudioColors.warning,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
+          ),
+          IconButton(
+            tooltip: 'Browse Installed Apps',
+            visualDensity: VisualDensity.compact,
+            onPressed: _runningAll || _extractingApk ? null : _openInstalledAppPickerModal,
+            icon: const Icon(Icons.apps_rounded, color: StudioColors.textMuted, size: 20),
+          ),
+          IconButton(
+            tooltip: 'Sync Latest Skills & OTA',
+            visualDensity: VisualDensity.compact,
             onPressed: () => _syncOtaSkills(_settings.backendUrl),
             icon: const Icon(Icons.sync_rounded, color: StudioColors.emerald, size: 19),
           ),
-          const SizedBox(width: 4),
           IconButton(
             tooltip: 'Settings & BYOK Vault',
-            style: IconButton.styleFrom(
-              backgroundColor: StudioColors.glassSurface,
-              side: BorderSide(color: Colors.white.withOpacity(0.12)),
-            ),
+            visualDensity: VisualDensity.compact,
             onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
             icon: const Icon(Icons.settings_rounded, color: StudioColors.cyan, size: 20),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildTelemetryStrip() {
+    final modelText = _settings.geminiKey.isNotEmpty && _settings.deepseekKey.isNotEmpty
+        ? 'Gemini 2.5 Flash / DeepSeek'
+        : (_settings.geminiKey.isNotEmpty
+            ? 'Gemini 2.5 Flash'
+            : (_settings.deepseekKey.isNotEmpty ? 'DeepSeek V3' : 'On-Device + BYOK Ready'));
+    final appsLabel = _loadingApps ? 'Scanning apps...' : '${_installedApps.length} apps';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: StudioColors.borderSlate.withOpacity(0.45)),
+          bottom: BorderSide(color: StudioColors.borderSlate.withOpacity(0.45)),
+        ),
+      ),
+      child: Text(
+        '$appsLabel  •  ⚡ 11/11 Stages  •  v$_otaVersion  •  $modelText  •  @${_settings.githubOwner}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: StudioColors.textMuted, fontSize: 10.5),
       ),
     );
   }
@@ -1561,111 +1780,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     );
   }
 
-  Widget _buildWalletAndAdminStrip() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-      child: Row(
-        children: [
-          Expanded(
-            child: InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: _openWalletSheet,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: StudioColors.emerald.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: StudioColors.emerald.withOpacity(0.40)),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _remoteConfig.sandboxFreeMode
-                            ? '🆓 Sandbox Free ON • Wallet: ₹${_wallet.balanceInr}'
-                            : '💰 Wallet: ₹${_wallet.balanceInr} (${_wallet.buildsLeft} Builds Left)',
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xFF6EE7B7),
-                          fontWeight: FontWeight.w700,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    const Text(
-                      '+ Add',
-                      style: TextStyle(
-                        color: StudioColors.cyan,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: _openAdminPanel,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-              decoration: BoxDecoration(
-                color: StudioColors.warning.withOpacity(0.12),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: StudioColors.warning.withOpacity(0.45)),
-              ),
-              child: const Text(
-                '👑 Admin',
-                style: TextStyle(
-                  color: StudioColors.warning,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 12,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildOtaBanner() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-      child: GlassCard(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        borderColor: (_remoteConfig.killSwitch ? StudioColors.danger : StudioColors.cyan).withOpacity(0.5),
-        child: Row(
-          children: [
-            Icon(
-              _remoteConfig.killSwitch ? Icons.warning_amber_rounded : Icons.campaign_rounded,
-              size: 16,
-              color: _remoteConfig.killSwitch ? StudioColors.danger : StudioColors.cyan,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                _remoteConfig.otaBannerText,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: _remoteConfig.killSwitch ? StudioColors.danger : StudioColors.textPrimary,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCommandCard() {
+  Widget _buildCompactTargetConfigBar() {
     return GlassCard(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(10),
+      borderRadius: 12,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
@@ -1673,53 +1792,34 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                 child: TextField(
                   controller: _targetCtrl,
                   onChanged: _autoSuggestRepoName,
-                  style: const TextStyle(fontSize: 13.5, color: StudioColors.textPrimary),
+                  style: const TextStyle(fontSize: 12.5, color: StudioColors.textPrimary),
                   decoration: InputDecoration(
                     isDense: true,
-                    hintText: 'Target URL, App Idea, or tap an App below...',
-                    hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 12.5),
-                    prefixIcon: const Icon(Icons.travel_explore_rounded, color: StudioColors.cyan, size: 19),
+                    hintText: 'Target URL or App Idea (e.g. calendly.com)...',
+                    hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 12),
+                    prefixIcon: const Icon(Icons.travel_explore_rounded, color: StudioColors.cyan, size: 18),
                     filled: true,
-                    fillColor: const Color(0xFF090E1C),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: Colors.white.withOpacity(0.1)),
-                    ),
+                    fillColor: StudioColors.navyBg,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                     enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: Colors.white.withOpacity(0.1)),
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: StudioColors.borderSlate),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              Tooltip(
-                message: 'Voice-to-App Prompt',
-                child: InkWell(
-                  onTap: () => _toggleMic(forChat: false),
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: _listeningTarget
-                          ? StudioColors.danger.withOpacity(0.22)
-                          : StudioColors.cyan.withOpacity(0.14),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: _listeningTarget ? StudioColors.danger : StudioColors.cyan.withOpacity(0.45),
-                      ),
-                    ),
-                    child: Icon(
-                      _listeningTarget ? Icons.mic_rounded : Icons.mic_none_rounded,
-                      color: _listeningTarget ? StudioColors.danger : StudioColors.cyan,
-                    ),
-                  ),
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: 'Voice Target Input',
+                onPressed: () => _toggleMic(forChat: false),
+                icon: Icon(
+                  _listeningTarget ? Icons.mic_rounded : Icons.mic_none_rounded,
+                  color: _listeningTarget ? StudioColors.danger : StudioColors.cyan,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Row(
             children: [
               Expanded(
@@ -1727,21 +1827,17 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                 child: TextField(
                   controller: _repoCtrl,
                   style: const TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 12,
                     fontFamily: 'monospace',
                     color: StudioColors.textPrimary,
                   ),
                   decoration: InputDecoration(
                     isDense: true,
                     labelText: 'Repo Name',
-                    labelStyle: const TextStyle(fontSize: 11, color: StudioColors.textMuted),
+                    labelStyle: const TextStyle(fontSize: 10.5, color: StudioColors.textMuted),
                     filled: true,
-                    fillColor: const Color(0xFF090E1C),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: Colors.white.withOpacity(0.1)),
-                    ),
+                    fillColor: StudioColors.navyBg,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
                   ),
                 ),
               ),
@@ -1752,19 +1848,15 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                   value: _selectedPlatform,
                   isExpanded: true,
                   isDense: true,
-                  dropdownColor: StudioColors.glassSurfaceAlt,
-                  style: const TextStyle(fontSize: 12, color: StudioColors.textPrimary),
+                  dropdownColor: StudioColors.glassSurface,
+                  style: const TextStyle(fontSize: 11.5, color: StudioColors.textPrimary),
                   decoration: InputDecoration(
                     isDense: true,
                     labelText: 'Stack',
-                    labelStyle: const TextStyle(fontSize: 11, color: StudioColors.textMuted),
+                    labelStyle: const TextStyle(fontSize: 10.5, color: StudioColors.textMuted),
                     filled: true,
-                    fillColor: const Color(0xFF090E1C),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: Colors.white.withOpacity(0.1)),
-                    ),
+                    fillColor: StudioColors.navyBg,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
                   ),
                   items: const [
                     DropdownMenuItem(value: 'web_fullstack', child: Text('Web + API')),
@@ -1776,206 +1868,53 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          // Inline horizontal "Your Installed Apps" quick-strip + Pick APK
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  '📱 Your Installed Apps',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: StudioColors.cyan,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-              InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: _runningAll || _extractingApk ? null : _pickApkFileAndRun,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: StudioColors.cyan.withOpacity(0.14),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: StudioColors.cyan.withOpacity(0.4)),
-                  ),
-                  child: const Text(
-                    '📂 Pick APK',
-                    style: TextStyle(color: StudioColors.cyan, fontSize: 11, fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: _runningAll || _extractingApk ? null : _openInstalledAppPickerModal,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: StudioColors.emerald.withOpacity(0.14),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: StudioColors.emerald.withOpacity(0.4)),
-                  ),
-                  child: Text(
-                    '📦 All (${_installedApps.length})',
-                    style: const TextStyle(
-                      color: Color(0xFF6EE7B7),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 7),
-          SizedBox(
-            height: 62,
-            child: _loadingApps
-                ? const Center(
-                    child: SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.cyan),
-                    ),
-                  )
-                : _installedApps.isEmpty
-                    ? ListView(
-                        scrollDirection: Axis.horizontal,
-                        children: [
-                          _quickStripActionTile(
-                            icon: Icons.apps_rounded,
-                            label: 'Browse Installed Apps',
-                            onTap: _openInstalledAppPickerModal,
-                          ),
-                          const SizedBox(width: 8),
-                          _quickStripActionTile(
-                            icon: Icons.folder_open_rounded,
-                            label: 'Pick .APK File',
-                            onTap: _pickApkFileAndRun,
-                          ),
-                        ],
-                      )
-                    : ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: _installedApps.length.clamp(0, 18),
-                        separatorBuilder: (_, __) => const SizedBox(width: 8),
-                        itemBuilder: (_, idx) {
-                          final app = _installedApps[idx];
-                          return InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: _runningAll || _extractingApk
-                                ? null
-                                : () => _selectInstalledAppAndRun(app),
-                            child: Container(
-                              width: 68,
-                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF090E1C),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: Colors.white.withOpacity(0.10)),
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  _miniAppIcon(app.iconBase64),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    app.appName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: StudioColors.textPrimary,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-          ),
-          if (_extractingApk) ...[
-            const SizedBox(height: 6),
-            const LinearProgressIndicator(color: StudioColors.emerald, backgroundColor: Colors.white10),
-          ],
-          const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [StudioColors.emerald, StudioColors.cyan],
-                ),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: StudioColors.emerald.withOpacity(0.35),
-                    blurRadius: 16,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.transparent,
-                  shadowColor: Colors.transparent,
-                  foregroundColor: const Color(0xFF042F2E),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: _runningAll ? null : () => _runFull11StagePipeline(),
-                child: Text(
-                  _runningAll
-                      ? 'AUTONOMOUS AGENT RUNNING ($_agentCompletedCount/11)...'
-                      : '🚀 BUILD & UPGRADE APP (ALL 11 STAGES)',
-                  textAlign: TextAlign.center,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
-                ),
-              ),
-            ),
-          ),
         ],
       ),
     );
   }
 
-  Widget _quickStripActionTile({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: const Color(0xFF090E1C),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.white.withOpacity(0.10)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 18, color: StudioColors.emerald),
-            const SizedBox(width: 7),
-            Text(
-              label,
-              style: const TextStyle(
-                color: StudioColors.textPrimary,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
+  Widget _buildCompactInstalledAppsStrip() {
+    return SizedBox(
+      height: 36,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: _installedApps.length.clamp(0, 16),
+        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        itemBuilder: (_, idx) {
+          final app = _installedApps[idx];
+          return InkWell(
+            borderRadius: BorderRadius.circular(999),
+            onTap: _runningAll || _extractingApk ? null : () => _selectInstalledAppAndRun(app),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: StudioColors.glassSurfaceAlt,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: StudioColors.borderSlate),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _miniAppIcon(app.iconBase64),
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 96),
+                    child: Text(
+                      app.appName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: StudioColors.textPrimary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -1985,39 +1924,34 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       try {
         final bytes = base64Decode(b64);
         return ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: Image.memory(bytes, width: 28, height: 28, fit: BoxFit.cover),
+          borderRadius: BorderRadius.circular(5),
+          child: Image.memory(bytes, width: 18, height: 18, fit: BoxFit.cover),
         );
       } catch (_) {}
     }
-    return const Icon(Icons.android_rounded, size: 26, color: StudioColors.emerald);
+    return const Icon(Icons.android_rounded, size: 17, color: StudioColors.emerald);
   }
 
   Widget _buildWorkspaceTabs() {
     return Container(
-      height: 40,
+      height: 34,
       decoration: BoxDecoration(
-        color: StudioColors.glassSurface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white.withOpacity(0.08)),
+        color: StudioColors.glassSurfaceAlt,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: StudioColors.borderSlate.withOpacity(0.75)),
       ),
       child: TabBar(
         controller: _tabController,
         indicatorSize: TabBarIndicatorSize.tab,
         dividerColor: Colors.transparent,
         indicator: BoxDecoration(
-          borderRadius: BorderRadius.circular(10),
-          gradient: LinearGradient(
-            colors: [
-              StudioColors.emerald.withOpacity(0.26),
-              StudioColors.cyan.withOpacity(0.22),
-            ],
-          ),
-          border: Border.all(color: StudioColors.emerald.withOpacity(0.45)),
+          borderRadius: BorderRadius.circular(8),
+          color: StudioColors.bluePrimary.withOpacity(0.28),
+          border: Border.all(color: StudioColors.cyan.withOpacity(0.55)),
         ),
         labelColor: StudioColors.textPrimary,
         unselectedLabelColor: StudioColors.textMuted,
-        labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+        labelStyle: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
         tabs: [
           const Tab(text: 'Agent Feed'),
           Tab(text: 'Files (${_files.length})'),
@@ -2094,167 +2028,190 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     );
   }
 
+  Future<void> _handleRunUpgradeChipPressed() async {
+    if (_runningAll) return;
+    if (_targetCtrl.text.trim().isEmpty && _chatCtrl.text.trim().isNotEmpty) {
+      _targetCtrl.text = _chatCtrl.text.trim();
+      _autoSuggestRepoName(_targetCtrl.text);
+      _chatCtrl.clear();
+    }
+    if (_targetCtrl.text.trim().isEmpty) {
+      setState(() => _showTargetConfigBar = true);
+      _toast('Enter a Target URL / App Idea above or pick an Installed App.');
+      return;
+    }
+    await _runFull11StagePipeline();
+  }
+
   Widget _buildBottomChatComposer() {
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+      padding: const EdgeInsets.fromLTRB(12, 10, 10, 8),
       decoration: BoxDecoration(
-        color: StudioColors.navyBg.withOpacity(0.95),
-        border: Border(top: BorderSide(color: Colors.white.withOpacity(0.08))),
+        color: StudioColors.glassSurfaceAlt,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: StudioColors.borderSlate),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(
-            child: TextField(
-              controller: _chatCtrl,
-              minLines: 1,
-              maxLines: 4,
-              textInputAction: TextInputAction.newline,
-              style: const TextStyle(fontSize: 13, color: StudioColors.textPrimary),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: 'Message ForgePilot Agent... (edits, new features, or voice)',
-                hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 12),
-                filled: true,
-                fillColor: StudioColors.glassSurface,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(color: Colors.white.withOpacity(0.12)),
+          TextField(
+            controller: _chatCtrl,
+            minLines: 2,
+            maxLines: 4,
+            textInputAction: TextInputAction.newline,
+            style: const TextStyle(fontSize: 13.5, color: StudioColors.textPrimary),
+            decoration: const InputDecoration.collapsed(
+              hintText: "Ask ForgePilot AI... (e.g. 'Add dark mode', 'Push to GitHub', 'Add voice control')",
+              hintStyle: TextStyle(color: StudioColors.textMuted, fontSize: 12.5),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Dictate message (Mic)',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _toggleMic(forChat: true),
+                icon: Icon(
+                  _listeningChat ? Icons.mic_rounded : Icons.mic_none_rounded,
+                  size: 20,
+                  color: _listeningChat ? StudioColors.danger : StudioColors.textMuted,
                 ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(color: Colors.white.withOpacity(0.12)),
+              ),
+              IconButton(
+                tooltip: 'Toggle Target URL / Repo Bar',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => setState(() => _showTargetConfigBar = !_showTargetConfigBar),
+                icon: Icon(
+                  Icons.add_circle_outline_rounded,
+                  size: 20,
+                  color: _showTargetConfigBar ? StudioColors.cyan : StudioColors.textMuted,
                 ),
               ),
-            ),
-          ),
-          const SizedBox(width: 4),
-          IconButton(
-            tooltip: _autoSpeak ? 'Auto-speak replies: ON' : 'Auto-speak replies: OFF',
-            style: IconButton.styleFrom(
-              backgroundColor: _autoSpeak
-                  ? StudioColors.emerald.withOpacity(0.20)
-                  : StudioColors.glassSurface,
-              side: BorderSide(
-                color: _autoSpeak ? StudioColors.emerald : Colors.white.withOpacity(0.12),
+              IconButton(
+                tooltip: _autoSpeak ? 'Auto-speak replies: ON' : 'Auto-speak replies: OFF',
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  setState(() => _autoSpeak = !_autoSpeak);
+                  if (!_autoSpeak) {
+                    VoiceReadAloudService.instance.stop();
+                  } else {
+                    _toast('Auto-speak enabled for ForgePilot replies (Hindi/English)');
+                  }
+                },
+                icon: Icon(
+                  _autoSpeak ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+                  size: 19,
+                  color: _autoSpeak ? StudioColors.emerald : StudioColors.textMuted,
+                ),
               ),
-            ),
-            onPressed: () {
-              setState(() => _autoSpeak = !_autoSpeak);
-              if (!_autoSpeak) {
-                VoiceReadAloudService.instance.stop();
-              } else {
-                _toast('Auto-speak enabled for ForgePilot replies (Hindi/English)');
-              }
-            },
-            icon: Icon(
-              _autoSpeak ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-              size: 18,
-              color: _autoSpeak ? StudioColors.emerald : StudioColors.textMuted,
-            ),
-          ),
-          const SizedBox(width: 4),
-          IconButton(
-            tooltip: 'Dictate message (Mic)',
-            style: IconButton.styleFrom(
-              backgroundColor: _listeningChat
-                  ? StudioColors.danger.withOpacity(0.22)
-                  : StudioColors.glassSurface,
-              side: BorderSide(
-                color: _listeningChat ? StudioColors.danger : Colors.white.withOpacity(0.12),
+              const Spacer(),
+              Container(
+                width: 38,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: StudioColors.cyan,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: IconButton(
+                  padding: EdgeInsets.zero,
+                  tooltip: 'Send message to ForgePilot Agent',
+                  onPressed: (_runningAll || _chatSending) ? null : () => _sendBottomChatMessage(),
+                  icon: _chatSending
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF0F172A)),
+                        )
+                      : const Icon(Icons.arrow_upward_rounded, color: Color(0xFF0F172A), size: 20),
+                ),
               ),
-            ),
-            onPressed: () => _toggleMic(forChat: true),
-            icon: Icon(
-              _listeningChat ? Icons.mic_rounded : Icons.mic_none_rounded,
-              size: 19,
-              color: _listeningChat ? StudioColors.danger : StudioColors.cyan,
-            ),
-          ),
-          const SizedBox(width: 4),
-          Container(
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [StudioColors.emerald, StudioColors.cyan],
-              ),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: IconButton(
-              tooltip: 'Send message to ForgePilot Agent',
-              onPressed: (_runningAll || _chatSending) ? null : () => _sendBottomChatMessage(),
-              icon: _chatSending
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF042F2E)),
-                    )
-                  : const Icon(Icons.arrow_upward_rounded, color: Color(0xFF042F2E), size: 20),
-            ),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _buildBottomExecutiveBar() {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-      decoration: BoxDecoration(
-        color: StudioColors.glassSurface.withOpacity(0.95),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            flex: 3,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: StudioColors.emerald,
-                foregroundColor: const Color(0xFF042F2E),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              onPressed: _pushingGitHub ? null : _pushToGitHub,
-              child: _pushingGitHub
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF042F2E)),
-                    )
-                  : const Text(
-                      '📤 Push Full Project to My GitHub',
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-                    ),
-            ),
+  Widget _buildQuickChip({
+    required String label,
+    required VoidCallback? onTap,
+    bool busy = false,
+    bool accentBlue = false,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(9),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: accentBlue ? StudioColors.bluePrimary.withOpacity(0.24) : StudioColors.glassSurfaceAlt,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: accentBlue ? StudioColors.cyan.withOpacity(0.65) : StudioColors.borderSlate,
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            flex: 2,
-            child: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: StudioColors.cyan,
-                side: BorderSide(color: StudioColors.cyan.withOpacity(0.55)),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (busy) ...[
+              const SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.cyan),
               ),
-              onPressed: _exportingZip ? null : _downloadZip,
-              child: _exportingZip
-                  ? const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Text(
-                      '📦 Download Project ZIP',
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
-                    ),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: const TextStyle(
+                color: StudioColors.textPrimary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+              ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBottomExecutiveBar() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 10),
+      child: Wrap(
+        spacing: 7,
+        runSpacing: 7,
+        children: [
+          _buildQuickChip(
+            label: _runningAll ? '⏳ RUNNING ($_agentCompletedCount/11)' : '🚀 RUN 11-STAGE UPGRADE',
+            accentBlue: true,
+            busy: _runningAll,
+            onTap: _runningAll ? null : _handleRunUpgradeChipPressed,
+          ),
+          _buildQuickChip(
+            label: '📦 Pick Installed App',
+            onTap: _runningAll || _extractingApk ? null : _openInstalledAppPickerModal,
+          ),
+          _buildQuickChip(
+            label: '📂 Pick APK File',
+            busy: _extractingApk,
+            onTap: _runningAll || _extractingApk ? null : _pickApkFileAndRun,
+          ),
+          _buildQuickChip(
+            label: '📤 Push to GitHub',
+            busy: _pushingGitHub,
+            onTap: _pushingGitHub ? null : _pushToGitHub,
+          ),
+          _buildQuickChip(
+            label: '👑 Admin Console',
+            onTap: _openAdminPanel,
+          ),
+          _buildQuickChip(
+            label: '📦 Export ZIP',
+            busy: _exportingZip,
+            onTap: _exportingZip ? null : _downloadZip,
           ),
         ],
       ),

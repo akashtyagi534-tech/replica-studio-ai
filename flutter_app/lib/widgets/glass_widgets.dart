@@ -2,11 +2,13 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 class StudioColors {
-  static const navyBg = Color(0xFF0B1020);
-  static const glassSurface = Color(0xFF121A32);
-  static const glassSurfaceAlt = Color(0xFF18223F);
+  static const navyBg = Color(0xFF0F172A);
+  static const glassSurface = Color(0xFF1E293B);
+  static const glassSurfaceAlt = Color(0xFF162033);
+  static const bluePrimary = Color(0xFF2563EB);
+  static const borderSlate = Color(0xFF334155);
   static const emerald = Color(0xFF10B981);
-  static const cyan = Color(0xFF06B6D4);
+  static const cyan = Color(0xFF38BDF8);
   static const textPrimary = Color(0xFFF8FAFC);
   static const textMuted = Color(0xFF94A3B8);
   static const danger = Color(0xFFF87171);
@@ -34,24 +36,24 @@ class GlassCard extends StatelessWidget {
     final container = Container(
       padding: padding,
       decoration: BoxDecoration(
-        gradient: LinearGradient(
+        gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            StudioColors.glassSurface.withOpacity(0.88),
-            StudioColors.glassSurfaceAlt.withOpacity(0.76),
+            Color(0xFF162235),
+            Color(0xFF1E293B),
           ],
         ),
         borderRadius: BorderRadius.circular(borderRadius),
         border: Border.all(
-          color: borderColor ?? Colors.white.withOpacity(0.10),
+          color: borderColor ?? StudioColors.borderSlate.withOpacity(0.85),
           width: 1,
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.28),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
+            color: Colors.black.withOpacity(0.24),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
           ),
         ],
       ),

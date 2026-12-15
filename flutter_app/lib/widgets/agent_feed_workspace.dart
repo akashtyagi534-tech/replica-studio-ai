@@ -8,6 +8,7 @@ import 'glass_widgets.dart';
 class AgentFeedWorkspace extends StatefulWidget {
   final List<AgentFeedItem> feedItems;
   final StudioVaultSettings vaultSettings;
+  final String activeTargetLabel;
   final bool isRunning;
   final int completedStages;
   final int totalStages;
@@ -15,6 +16,8 @@ class AgentFeedWorkspace extends StatefulWidget {
   final ValueChanged<String> onToggleExpanded;
   final ValueChanged<String> onQuickPrompt;
   final VoidCallback? onOpenSettings;
+  final VoidCallback? onQuickPasteKeys;
+  final VoidCallback? onRunUpgradePipeline;
   final Future<void> Function(String url)? onOpenUrl;
   final ValueChanged<String>? onViewFile;
   final Future<Map<String, String>> Function(String owner, String repo)? onRefreshGithubBuild;
@@ -24,6 +27,7 @@ class AgentFeedWorkspace extends StatefulWidget {
     super.key,
     required this.feedItems,
     required this.vaultSettings,
+    this.activeTargetLabel = '',
     required this.isRunning,
     required this.completedStages,
     required this.totalStages,
@@ -31,6 +35,8 @@ class AgentFeedWorkspace extends StatefulWidget {
     required this.onToggleExpanded,
     required this.onQuickPrompt,
     this.onOpenSettings,
+    this.onQuickPasteKeys,
+    this.onRunUpgradePipeline,
     this.onOpenUrl,
     this.onViewFile,
     this.onRefreshGithubBuild,
@@ -46,6 +52,13 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
   final Map<String, Map<String, String>> _ghTrackerState = {};
   final Set<String> _refreshingIds = {};
   bool _deployingRailway = false;
+
+  // Antigravity 2-question wizard state
+  bool _wizardDismissed = false;
+  int _wizardStep = 1; // 1 or 2
+  int _step1Choice = 0; // 0 = Auto-Connect GitHub + Upgrade, 1 = Local Zero-Server Build Only
+  int _step2Choice = 0; // 0 = Gemini/DeepSeek BYOK, 1 = BYOK + Railway 1-Click Cloud
+  bool _showStageToolCards = true;
 
   @override
   void didUpdateWidget(covariant AgentFeedWorkspace oldWidget) {
@@ -188,81 +201,108 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
       return _buildWelcomeEmptyState();
     }
 
-    final progress = (widget.completedStages / widget.totalStages.clamp(1, 11)).clamp(0.04, 1.0);
-    return Column(
-      children: [
-        if (widget.isRunning) ...[
-          GlassCard(
-            padding: const EdgeInsets.all(10),
-            borderColor: StudioColors.cyan.withOpacity(0.55),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.cyan),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'ForgePilot Autonomous Agent • Stage ${widget.completedStages}/${widget.totalStages}',
-                        style: const TextStyle(
-                          color: StudioColors.cyan,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      '${(progress * 100).round()}%',
-                      style: const TextStyle(
-                        color: StudioColors.emerald,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(999),
-                  child: LinearProgressIndicator(
-                    value: progress,
-                    minHeight: 6,
-                    color: StudioColors.emerald,
-                    backgroundColor: Colors.white10,
-                  ),
-                ),
-                if (widget.activeStatusLabel.isNotEmpty) ...[
-                  const SizedBox(height: 5),
-                  Text(
-                    widget.activeStatusLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: StudioColors.textMuted, fontSize: 11.5),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
+    final toolSteps = widget.feedItems
+        .where((e) => e.kind == AgentFeedKind.toolStep || e.kind == AgentFeedKind.warning)
+        .toList();
+    final visibleItems = _showStageToolCards
+        ? widget.feedItems
+        : widget.feedItems
+            .where((e) => e.kind != AgentFeedKind.toolStep && e.kind != AgentFeedKind.warning)
+            .toList();
+
+    final hasMissingKeys =
+        widget.vaultSettings.configuredKeyCount == 0 || widget.vaultSettings.githubToken.trim().isEmpty;
+
+    return ValueListenableBuilder<String?>(
+      valueListenable: VoiceReadAloudService.instance.speakingItemId,
+      builder: (context, speakingId, _) => ListView(
+        controller: _scrollCtrl,
+        padding: const EdgeInsets.only(bottom: 12),
+        children: [
+          if (!_wizardDismissed && hasMissingKeys) ...[
+            _buildInteractiveTwoQuestionCard(),
+            const SizedBox(height: 10),
+          ],
+          _buildWorkingTelemetryBar(toolSteps.length),
+          const SizedBox(height: 10),
+          for (var i = 0; i < visibleItems.length; i++) ...[
+            _buildFeedCard(visibleItems[i], speakingId),
+            if (i < visibleItems.length - 1) const SizedBox(height: 10),
+          ],
         ],
-        Expanded(
-          child: ValueListenableBuilder<String?>(
-            valueListenable: VoiceReadAloudService.instance.speakingItemId,
-            builder: (context, speakingId, _) => ListView.separated(
-              controller: _scrollCtrl,
-              padding: const EdgeInsets.only(bottom: 12),
-              itemCount: widget.feedItems.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (_, idx) => _buildFeedCard(widget.feedItems[idx], speakingId),
-            ),
+      ),
+    );
+  }
+
+  Widget _buildWorkingTelemetryBar(int toolCount) {
+    final activeStage = widget.completedStages.clamp(0, widget.totalStages);
+    final statusWord = widget.isRunning ? 'Working' : 'Completed';
+    final phaseText = widget.isRunning
+        ? (widget.activeStatusLabel.isNotEmpty
+            ? widget.activeStatusLabel
+            : 'Stage $activeStage/${widget.totalStages}')
+        : 'Stage $activeStage/${widget.totalStages} ready';
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => setState(() => _showStageToolCards = !_showStageToolCards),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: StudioColors.glassSurfaceAlt,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: widget.isRunning
+                ? StudioColors.emerald.withOpacity(0.55)
+                : StudioColors.borderSlate,
           ),
         ),
-      ],
+        child: Row(
+          children: [
+            if (widget.isRunning)
+              const SizedBox(
+                width: 11,
+                height: 11,
+                child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.emerald),
+              )
+            else
+              Container(
+                width: 9,
+                height: 9,
+                decoration: const BoxDecoration(
+                  color: StudioColors.emerald,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            const SizedBox(width: 9),
+            Text(
+              statusWord,
+              style: const TextStyle(
+                color: StudioColors.textPrimary,
+                fontWeight: FontWeight.w800,
+                fontSize: 12.5,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$toolCount tool calls • 2 thoughts • Active Phase: $phaseText',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: StudioColors.textMuted,
+                  fontSize: 11.5,
+                ),
+              ),
+            ),
+            Icon(
+              _showStageToolCards ? Icons.keyboard_arrow_down_rounded : Icons.chevron_right_rounded,
+              size: 18,
+              color: StudioColors.textMuted,
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -277,16 +317,20 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildCredentialWizardCard(itemId: 'welcome_wizard', isSpeaking: false, standalone: true),
+          if (!_wizardDismissed) ...[
+            _buildInteractiveTwoQuestionCard(),
+            const SizedBox(height: 10),
+          ],
+          _buildWorkingTelemetryBar(0),
           const SizedBox(height: 10),
           GlassCard(
-            borderColor: StudioColors.emerald.withOpacity(0.35),
+            borderColor: StudioColors.borderSlate,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Row(
                   children: [
-                    ForgePilotLogoMark(size: 22),
+                    ForgePilotLogoMark(size: 20),
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -294,7 +338,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                         style: TextStyle(
                           color: StudioColors.textPrimary,
                           fontWeight: FontWeight.w800,
-                          fontSize: 15,
+                          fontSize: 14.5,
                         ),
                       ),
                     ),
@@ -302,16 +346,16 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Pick an installed app, select a local .apk file, enter a website URL, or paste your API/GitHub tokens below. '
-                  'ForgePilot Agent executes all 11 skills automatically (Recon → Build → Entrepreneur Upgrades → Brand → Deploy) and posts Before vs After comparisons + live APK build trackers.',
+                  'Pick any installed app, open a local .apk file, enter a website URL, or describe your idea below. '
+                  'ForgePilot runs all 11 stages automatically and generates a Before vs After superiority report with 5 Pro upgrades.',
                   style: TextStyle(color: StudioColors.textMuted, fontSize: 12.5, height: 1.45),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 const Text(
-                  'Try a 1-tap prompt:',
+                  '🚀 Quick Start Ideas:',
                   style: TextStyle(color: StudioColors.cyan, fontWeight: FontWeight.w700, fontSize: 12),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 7),
                 for (final p in prompts)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 6),
@@ -322,13 +366,13 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                         width: double.infinity,
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                         decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.04),
+                          color: StudioColors.navyBg.withOpacity(0.55),
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.white.withOpacity(0.09)),
+                          border: Border.all(color: StudioColors.borderSlate.withOpacity(0.75)),
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.bolt_rounded, size: 15, color: StudioColors.emerald),
+                            const Icon(Icons.bolt_rounded, size: 15, color: StudioColors.cyan),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(
@@ -350,39 +394,250 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
     );
   }
 
-  Widget _buildSpeakChip(AgentFeedItem item, bool isSpeaking) {
-    final speechText = item.markdown.isNotEmpty ? item.markdown : '${item.title}. ${item.subtitle}';
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
-      onTap: () => VoiceReadAloudService.instance.toggleSpeak(item.id, speechText),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: isSpeaking
-              ? StudioColors.danger.withOpacity(0.18)
-              : StudioColors.cyan.withOpacity(0.12),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: isSpeaking
-                ? StudioColors.danger.withOpacity(0.55)
-                : StudioColors.cyan.withOpacity(0.35),
+  /// Antigravity-style "ForgePilot AI has 2 questions • 1 of 2" interactive onboarding card.
+  Widget _buildInteractiveTwoQuestionCard() {
+    final hasAi = widget.vaultSettings.configuredKeyCount > 0;
+    final hasGh = widget.vaultSettings.githubToken.trim().isNotEmpty;
+    final hasRailway = widget.vaultSettings.railwayToken.trim().isNotEmpty;
+    final target = widget.activeTargetLabel.trim().isNotEmpty
+        ? "'${widget.activeTargetLabel.trim()}'"
+        : 'your workspace';
+
+    return GlassCard(
+      padding: const EdgeInsets.all(14),
+      borderColor: StudioColors.borderSlate,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.help_outline_rounded, size: 18, color: StudioColors.cyan),
+              const SizedBox(width: 7),
+              const Expanded(
+                child: Text(
+                  'ForgePilot AI has 2 questions',
+                  style: TextStyle(
+                    color: StudioColors.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.5,
+                  ),
+                ),
+              ),
+              Text(
+                '• $_wizardStep of 2',
+                style: const TextStyle(
+                  color: StudioColors.cyan,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 11.5,
+                ),
+              ),
+            ],
           ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              isSpeaking ? Icons.stop_rounded : Icons.volume_up_rounded,
-              size: 13,
-              color: isSpeaking ? StudioColors.danger : StudioColors.cyan,
-            ),
-            const SizedBox(width: 4),
+          const SizedBox(height: 10),
+          if (_wizardStep == 1) ...[
             Text(
-              isSpeaking ? 'Stop' : 'Listen',
-              style: TextStyle(
-                color: isSpeaking ? StudioColors.danger : StudioColors.cyan,
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
+              'Scanning $target — ${hasGh ? "GitHub (@${widget.vaultSettings.githubOwner}) connected." : "no active GitHub repository token saved yet."} I can auto-deploy your upgraded clone directly to GitHub & Railway.',
+              style: const TextStyle(color: StudioColors.textMuted, fontSize: 12.5, height: 1.4),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'Please provide access or choose an action:',
+              style: TextStyle(color: StudioColors.textMuted, fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            _wizardRadioTile(
+              selected: _step1Choice == 0,
+              label: '(Recommended) Auto-Connect My GitHub & Run 11-Stage Upgrade',
+              onTap: () => setState(() => _step1Choice = 0),
+            ),
+            const SizedBox(height: 6),
+            _wizardRadioTile(
+              selected: _step1Choice == 1,
+              label: 'Deploy to Railway / Local Zero-Server Build Only',
+              onTap: () => setState(() => _step1Choice = 1),
+            ),
+            const SizedBox(height: 10),
+            InkWell(
+              onTap: widget.onQuickPasteKeys ?? widget.onOpenSettings,
+              child: const Text(
+                '[⚙ Quick Setup: Paste GitHub Token / Gemini Key]',
+                style: TextStyle(
+                  color: StudioColors.cyan,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12.5,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              children: [
+                if (widget.onOpenUrl != null) ...[
+                  InkWell(
+                    onTap: () => widget.onOpenUrl!(RailwayDeployService.githubCreateTokenUrl),
+                    child: const Text(
+                      'Create GitHub Token ↗',
+                      style: TextStyle(color: StudioColors.emerald, fontSize: 11.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () => widget.onOpenUrl!(RailwayDeployService.geminiApiKeyUrl),
+                    child: const Text(
+                      'Get Free Gemini Key ↗',
+                      style: TextStyle(color: StudioColors.cyan, fontSize: 11.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ] else ...[
+            Text(
+              'Select AI engine (${hasAi ? "✅ BYOK active" : "free Gemini/DeepSeek recommended"}) & optional Railway Cloud auto-deploy (${hasRailway ? "✅ Railway ready" : "optional"}):',
+              style: const TextStyle(color: StudioColors.textMuted, fontSize: 12.5, height: 1.4),
+            ),
+            const SizedBox(height: 10),
+            _wizardRadioTile(
+              selected: _step2Choice == 0,
+              label: 'Gemini 2.5 Flash / DeepSeek BYOK (${hasAi ? "✅ Active" : "Free Key"})',
+              onTap: () => setState(() => _step2Choice = 0),
+            ),
+            const SizedBox(height: 6),
+            _wizardRadioTile(
+              selected: _step2Choice == 1,
+              label: 'Full-Stack BYOK + 1-Click Railway Backend Deploy',
+              onTap: () => setState(() => _step2Choice = 1),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 12,
+              runSpacing: 6,
+              children: [
+                if (widget.onOpenUrl != null) ...[
+                  InkWell(
+                    onTap: () => widget.onOpenUrl!(RailwayDeployService.deepseekApiKeyUrl),
+                    child: const Text(
+                      'DeepSeek Key ↗',
+                      style: TextStyle(color: StudioColors.cyan, fontSize: 11.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () => widget.onOpenUrl!(RailwayDeployService.railwayTokensUrl),
+                    child: const Text(
+                      'Get Railway Token ↗',
+                      style: TextStyle(color: Color(0xFFC084FC), fontSize: 11.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+                InkWell(
+                  onTap: widget.onQuickPasteKeys ?? widget.onOpenSettings,
+                  child: const Text(
+                    'Paste / Open Vault',
+                    style: TextStyle(color: StudioColors.emerald, fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () {
+                  if (_wizardStep == 2) {
+                    setState(() => _wizardStep = 1);
+                  } else {
+                    setState(() => _wizardDismissed = true);
+                  }
+                },
+                child: Text(
+                  _wizardStep == 2 ? 'Back' : 'Skip all',
+                  style: const TextStyle(color: StudioColors.textMuted, fontSize: 12.5),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: StudioColors.bluePrimary,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: () {
+                  if (_wizardStep == 1) {
+                    if (_step1Choice == 0 && !hasGh && widget.onQuickPasteKeys != null) {
+                      setState(() => _wizardStep = 2);
+                    } else {
+                      setState(() => _wizardStep = 2);
+                    }
+                  } else {
+                    setState(() => _wizardDismissed = true);
+                    if (_step2Choice == 1 && !hasRailway) {
+                      widget.onOpenSettings?.call();
+                    } else if (widget.activeTargetLabel.trim().isNotEmpty) {
+                      widget.onRunUpgradePipeline?.call();
+                    }
+                  }
+                },
+                child: Text(
+                  _wizardStep == 1 ? 'Continue Setup (1 of 2)' : 'Finish Setup (2 of 2)',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _wizardRadioTile({
+    required bool selected,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 18,
+              height: 18,
+              margin: const EdgeInsets.only(top: 1),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selected ? StudioColors.cyan : StudioColors.textMuted,
+                  width: selected ? 2 : 1.5,
+                ),
+              ),
+              child: selected
+                  ? Center(
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(
+                          color: StudioColors.cyan,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    )
+                  : null,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: selected ? StudioColors.textPrimary : StudioColors.textMuted,
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                ),
               ),
             ),
           ],
@@ -391,129 +646,59 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
     );
   }
 
-  Widget _buildCredentialWizardCard({
-    required String itemId,
-    required bool isSpeaking,
-    bool standalone = false,
-  }) {
-    final hasAi = widget.vaultSettings.configuredKeyCount > 0;
-    final hasGh = widget.vaultSettings.githubToken.trim().isNotEmpty;
-    final hasRailway = widget.vaultSettings.railwayToken.trim().isNotEmpty;
-
-    if (standalone && hasAi && hasGh) {
-      return const SizedBox.shrink();
-    }
-
-    Widget credRow({
-      required String title,
-      required String statusText,
-      required bool ok,
-      required String linkLabel,
-      required String linkUrl,
-    }) {
-      return Container(
-        margin: const EdgeInsets.only(bottom: 7),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: (ok ? StudioColors.emerald : StudioColors.warning).withOpacity(0.08),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: (ok ? StudioColors.emerald : StudioColors.warning).withOpacity(0.35),
-          ),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              ok ? Icons.check_circle_rounded : Icons.vpn_key_rounded,
-              size: 16,
-              color: ok ? StudioColors.emerald : StudioColors.warning,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(color: StudioColors.textPrimary, fontWeight: FontWeight.w700, fontSize: 12),
-                  ),
-                  Text(
-                    statusText,
-                    style: TextStyle(
-                      color: ok ? const Color(0xFF6EE7B7) : StudioColors.textMuted,
-                      fontSize: 11,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (widget.onOpenUrl != null)
-              TextButton(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  foregroundColor: StudioColors.cyan,
-                ),
-                onPressed: () => widget.onOpenUrl!(linkUrl),
-                child: Text(linkLabel, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
-              ),
-          ],
-        ),
-      );
-    }
-
-    return GlassCard(
-      borderColor: StudioColors.cyan.withOpacity(0.45),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildListenStopBar(AgentFeedItem item, bool isSpeaking) {
+    final speechText = item.markdown.isNotEmpty ? item.markdown : '${item.title}. ${item.subtitle}';
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              const Icon(Icons.auto_fix_high_rounded, size: 17, color: StudioColors.cyan),
-              const SizedBox(width: 7),
-              const Expanded(
-                child: Text(
-                  'Quick Credentials Setup (Paste Any Token Below!)',
-                  style: TextStyle(color: StudioColors.cyan, fontWeight: FontWeight.w800, fontSize: 12.5),
-                ),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              backgroundColor: isSpeaking
+                  ? StudioColors.bluePrimary.withOpacity(0.22)
+                  : StudioColors.glassSurfaceAlt,
+              foregroundColor: isSpeaking ? StudioColors.cyan : StudioColors.textPrimary,
+              side: BorderSide(
+                color: isSpeaking ? StudioColors.cyan : StudioColors.borderSlate,
               ),
-              if (widget.onOpenSettings != null)
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    foregroundColor: StudioColors.emerald,
-                  ),
-                  onPressed: widget.onOpenSettings,
-                  icon: const Icon(Icons.settings_rounded, size: 14),
-                  label: const Text('Vault', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
-                ),
-            ],
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: () => VoiceReadAloudService.instance.speak(item.id, speechText),
+            icon: Icon(
+              Icons.volume_up_rounded,
+              size: 15,
+              color: isSpeaking ? StudioColors.cyan : StudioColors.textPrimary,
+            ),
+            label: Text(
+              isSpeaking ? 'Speaking...' : 'Listen Report',
+              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+            ),
           ),
-          const SizedBox(height: 6),
-          const Text(
-            'Tip: Paste `ghp_...`, `AIza...`, `sk-...`, or Railway UUID tokens directly into the bottom chat box and I will save & verify them automatically.',
-            style: TextStyle(color: StudioColors.textMuted, fontSize: 11.5, height: 1.35),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8),
+            child: Text('|', style: TextStyle(color: StudioColors.borderSlate, fontSize: 14)),
           ),
-          const SizedBox(height: 8),
-          credRow(
-            title: '1) Free Gemini or DeepSeek API Key',
-            statusText: hasAi ? '✅ ${widget.vaultSettings.configuredKeyCount} AI provider(s) active' : 'Missing — needed for live custom AI code',
-            ok: hasAi,
-            linkLabel: 'Get Free Key ↗',
-            linkUrl: RailwayDeployService.geminiApiKeyUrl,
-          ),
-          credRow(
-            title: '2) GitHub Token (repo + workflow)',
-            statusText: hasGh ? '✅ Connected (@${widget.vaultSettings.githubOwner})' : 'Missing — needed for 1-tap APK build & push',
-            ok: hasGh,
-            linkLabel: 'Create Token ↗',
-            linkUrl: RailwayDeployService.githubCreateTokenUrl,
-          ),
-          credRow(
-            title: '3) Railway API Token (Optional)',
-            statusText: hasRailway ? '✅ Railway token saved for 1-click deploy' : 'Optional — 1-click cloud FastAPI deployment',
-            ok: hasRailway,
-            linkLabel: 'Get Railway Token ↗',
-            linkUrl: RailwayDeployService.railwayTokensUrl,
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              backgroundColor: StudioColors.glassSurfaceAlt,
+              foregroundColor: isSpeaking ? StudioColors.danger : StudioColors.textPrimary,
+              side: BorderSide(
+                color: isSpeaking ? StudioColors.danger.withOpacity(0.6) : StudioColors.borderSlate,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: () => VoiceReadAloudService.instance.stop(),
+            icon: Icon(
+              Icons.stop_circle_outlined,
+              size: 15,
+              color: isSpeaking ? StudioColors.danger : StudioColors.textPrimary,
+            ),
+            label: const Text('Stop', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -524,7 +709,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
     final isSpeaking = speakingId == item.id;
 
     if (item.actionType == 'credential_wizard') {
-      return _buildCredentialWizardCard(itemId: item.id, isSpeaking: isSpeaking);
+      return _buildInteractiveTwoQuestionCard();
     }
 
     if (item.kind == AgentFeedKind.user) {
@@ -534,14 +719,9 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
           constraints: const BoxConstraints(maxWidth: 320),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                StudioColors.emerald.withOpacity(0.24),
-                StudioColors.cyan.withOpacity(0.18),
-              ],
-            ),
+            color: StudioColors.bluePrimary.withOpacity(0.22),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: StudioColors.emerald.withOpacity(0.45)),
+            border: Border.all(color: StudioColors.cyan.withOpacity(0.45)),
           ),
           child: SelectableText(
             item.title,
@@ -568,7 +748,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
-            color: StudioColors.glassSurface.withOpacity(0.9),
+            color: StudioColors.glassSurfaceAlt,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: accent.withOpacity(0.38)),
           ),
@@ -664,13 +844,13 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                 const SizedBox(height: 8),
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: StudioColors.warning,
-                    foregroundColor: const Color(0xFF042F2E),
+                    backgroundColor: StudioColors.bluePrimary,
+                    foregroundColor: Colors.white,
                     visualDensity: VisualDensity.compact,
                   ),
-                  onPressed: widget.onOpenSettings,
+                  onPressed: widget.onQuickPasteKeys ?? widget.onOpenSettings,
                   icon: const Icon(Icons.settings_rounded, size: 15),
-                  label: const Text('⚙️ Add Keys Now', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+                  label: const Text('⚙️ Quick Setup / Add Keys', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
                 ),
               ],
             ],
@@ -681,7 +861,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
 
     final isBeforeAfter = item.actionType == 'before_after';
     return GlassCard(
-      borderColor: (isBeforeAfter ? StudioColors.emerald : StudioColors.cyan).withOpacity(0.45),
+      borderColor: isBeforeAfter ? StudioColors.emerald.withOpacity(0.45) : StudioColors.borderSlate,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -689,21 +869,19 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
             children: [
               isBeforeAfter
                   ? const Icon(Icons.bolt_rounded, size: 17, color: StudioColors.emerald)
-                  : const ForgePilotLogoMark(size: 16),
-              const SizedBox(width: 6),
+                  : const Icon(Icons.smart_toy_rounded, size: 17, color: StudioColors.cyan),
+              const SizedBox(width: 7),
               Expanded(
                 child: Text(
-                  item.title,
+                  isBeforeAfter ? item.title : '🤖 ForgePilot AI: ${item.title}',
                   style: TextStyle(
-                    color: isBeforeAfter ? StudioColors.emerald : StudioColors.cyan,
+                    color: isBeforeAfter ? StudioColors.emerald : StudioColors.textPrimary,
                     fontWeight: FontWeight.w800,
-                    fontSize: 12.5,
+                    fontSize: 13,
                   ),
                 ),
               ),
-              _buildSpeakChip(item, isSpeaking),
-              if (item.provider.isNotEmpty) ...[
-                const SizedBox(width: 6),
+              if (item.provider.isNotEmpty)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(
@@ -719,7 +897,6 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                     ),
                   ),
                 ),
-              ],
             ],
           ),
           if (item.markdown.isNotEmpty) ...[
@@ -745,40 +922,36 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
               width: double.infinity,
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: StudioColors.warning.withOpacity(0.1),
+                color: StudioColors.warning.withOpacity(0.10),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: StudioColors.warning.withOpacity(0.45)),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Row(
                 children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.key_rounded, color: StudioColors.warning, size: 18),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Add Gemini/DeepSeek, GitHub Token, or Railway Token to unlock live AI & 1-click deploys.',
-                          style: TextStyle(color: StudioColors.textPrimary, fontSize: 11.5),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: StudioColors.warning,
-                          foregroundColor: const Color(0xFF042F2E),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        ),
-                        onPressed: widget.onOpenSettings,
-                        child: const Text('⚙️ Add Keys Now', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
-                      ),
-                    ],
+                  const Icon(Icons.key_rounded, color: StudioColors.warning, size: 18),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Add Gemini/DeepSeek, GitHub Token, or Railway Token to unlock live AI & 1-click deploys.',
+                      style: TextStyle(color: StudioColors.textPrimary, fontSize: 11.5),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: StudioColors.bluePrimary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    ),
+                    onPressed: widget.onQuickPasteKeys ?? widget.onOpenSettings,
+                    child: const Text('⚙️ Add Keys', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
                   ),
                 ],
               ),
             ),
           ],
           if (item.actionType == 'github_tracker') _buildGithubTrackerCard(item),
+          _buildListenStopBar(item, isSpeaking),
         ],
       ),
     );
