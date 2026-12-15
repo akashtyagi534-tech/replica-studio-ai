@@ -279,6 +279,11 @@ class CoreEngineTests(unittest.TestCase):
         self.assertEqual(c2["charged_inr"], 10)
         self.assertEqual(c2["wallet"]["balance_inr"], 140)
 
+        # Admin state listing (must not deadlock)
+        state = self.db.list_admin_state()
+        self.assertEqual(state["config"]["build_price_inr"], 10)
+        self.assertEqual(len(state["utr_requests"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

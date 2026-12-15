@@ -56,7 +56,7 @@ class StudioDatabase:
     def __init__(self, db_path: Optional[str] = None) -> None:
         default_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "replica_studio.sqlite")
         self.db_path = db_path or os.environ.get("REPLICA_DB_PATH") or default_path
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -805,6 +805,7 @@ class StudioDatabase:
         }
 
     def list_admin_state(self) -> Dict[str, Any]:
+        cfg = self.get_public_config()
         with self._lock:
             conn = self._connect()
             try:
@@ -816,7 +817,7 @@ class StudioDatabase:
                 ).fetchall()
                 wallets_count = conn.execute("SELECT COUNT(*) FROM wallets").fetchone()[0]
                 return {
-                    "config": self.get_public_config(),
+                    "config": cfg,
                     "utr_requests": [dict(u) for u in utrs],
                     "recharge_codes": [dict(c) for c in codes],
                     "wallets_count": wallets_count,
