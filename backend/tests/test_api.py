@@ -185,6 +185,67 @@ class BackendEngineTestCase(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             self.assertEqual(resp.json()["repo_url"], "https://github.com/akashtyagi534-tech/demo-app")
 
+    def test_wallet_public_config_and_admin_endpoints(self) -> None:
+        cfg_resp = self.client.get("/api/config/public?user_id=api_user_1")
+        self.assertEqual(cfg_resp.status_code, 200)
+        cfg_data = cfg_resp.json()
+        self.assertEqual(cfg_data["config"]["build_price_inr"], 10)
+        self.assertEqual(cfg_data["wallet"]["free_trials_left"], 1)
+
+        # Unauthorized admin call returns 403
+        bad_admin = self.client.post(
+            "/api/admin/update-config",
+            json={"admin_pin": "wrong-pin", "build_price_inr": 25},
+        )
+        self.assertEqual(bad_admin.status_code, 403)
+
+        # Valid admin update + generate recharge code
+        upd = self.client.post(
+            "/api/admin/update-config",
+            json={
+                "admin_pin": "ReplicaAdmin2026",
+                "build_price_inr": 10,
+                "upi_id": "owner@okaxis",
+                "create_code_amount_inr": 100,
+                "create_code_max_uses": 3,
+            },
+        )
+        self.assertEqual(upd.status_code, 200)
+        code = upd.json()["created_code"]["code"]
+
+        # Redeem code
+        red = self.client.post(
+            "/api/wallet/redeem-code",
+            json={"user_id": "api_user_1", "code": code},
+        )
+        self.assertEqual(red.status_code, 200)
+        self.assertEqual(red.json()["wallet"]["balance_inr"], 100)
+
+        # Submit UTR + Admin approve
+        sub = self.client.post(
+            "/api/wallet/submit-utr",
+            json={"user_id": "api_user_1", "amount_inr": 50, "utr_ref": "412345678901"},
+        )
+        self.assertEqual(sub.status_code, 200)
+        req_id = sub.json()["request_id"]
+
+        appr = self.client.post(
+            "/api/admin/approve-utr",
+            json={"admin_pin": "ReplicaAdmin2026", "utr_id_or_ref": req_id, "approve": True},
+        )
+        self.assertEqual(appr.status_code, 200)
+        self.assertEqual(appr.json()["wallet"]["balance_inr"], 150)
+
+        # Charge free trial + paid build
+        b1 = self.client.post("/api/wallet/charge-build", json={"user_id": "api_user_1"})
+        self.assertEqual(b1.status_code, 200)
+        self.assertTrue(b1.json()["used_free_trial"])
+
+        b2 = self.client.post("/api/wallet/charge-build", json={"user_id": "api_user_1"})
+        self.assertEqual(b2.status_code, 200)
+        self.assertEqual(b2.json()["charged_inr"], 10)
+        self.assertEqual(b2.json()["wallet"]["balance_inr"], 140)
+
 
 if __name__ == "__main__":
     unittest.main()

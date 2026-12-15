@@ -9,7 +9,7 @@ import uuid
 import zipfile
 from typing import Any, Dict, List, Optional, Union
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -125,6 +125,45 @@ class AuditRequest(BaseModel):
     avoid_colors: List[str] = Field(default_factory=list)
 
 
+class SubmitUtrRequest(BaseModel):
+    user_id: str = "default_device"
+    amount_inr: int
+    utr_ref: str
+    note: str = ""
+
+
+class RedeemCodeRequest(BaseModel):
+    user_id: str = "default_device"
+    code: str
+
+
+class ChargeBuildRequest(BaseModel):
+    user_id: str = "default_device"
+
+
+class AdminUpdateConfigRequest(BaseModel):
+    admin_pin: str
+    build_price_inr: Optional[int] = None
+    free_trial_builds: Optional[int] = None
+    upi_id: Optional[str] = None
+    upi_payee_name: Optional[str] = None
+    razorpay_key_id: Optional[str] = None
+    ota_banner_text: Optional[str] = None
+    min_supported_version: Optional[str] = None
+    latest_version: Optional[str] = None
+    kill_switch: Optional[bool] = None
+    new_admin_pin: Optional[str] = None
+    create_code_amount_inr: Optional[int] = None
+    create_code_max_uses: int = 1
+    custom_code: str = ""
+
+
+class AdminApproveUtrRequest(BaseModel):
+    admin_pin: str
+    utr_id_or_ref: str
+    approve: bool = True
+
+
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
     return {
@@ -133,10 +172,110 @@ def health_check() -> Dict[str, Any]:
         "version": OTA_MANIFEST_VERSION,
         "loaded_skills": len(STAGES_MANIFEST),
         "active_ai_providers": active_providers(),
-        "supported_providers": ["gemini", "anthropic", "openai", "groq", "local_pro_engine"],
+        "supported_providers": [
+            "gemini",
+            "deepseek",
+            "anthropic",
+            "openai",
+            "groq",
+            "local_pro_engine",
+        ],
         "html_parser": "beautifulsoup4" if HAS_BS4 else "stdlib_html_parser",
         "db_stats": db.stats(),
     }
+
+
+@app.get("/api/config/public")
+def get_public_config(user_id: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    cfg = db.get_public_config()
+    resp: Dict[str, Any] = {"ok": True, "config": cfg}
+    if user_id:
+        resp["wallet"] = db.get_or_create_wallet(user_id)
+    return resp
+
+
+@app.post("/api/wallet/submit-utr")
+def wallet_submit_utr(body: SubmitUtrRequest) -> Dict[str, Any]:
+    try:
+        return db.submit_utr(
+            user_id=body.user_id,
+            amount_inr=body.amount_inr,
+            utr_ref=body.utr_ref,
+            note=body.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/wallet/redeem-code")
+def wallet_redeem_code(body: RedeemCodeRequest) -> Dict[str, Any]:
+    try:
+        return db.redeem_recharge_code(user_id=body.user_id, code=body.code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/wallet/charge-build")
+def wallet_charge_build(body: ChargeBuildRequest) -> Dict[str, Any]:
+    try:
+        return db.charge_build(user_id=body.user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=402, detail=str(exc))
+
+
+@app.get("/api/admin/dashboard")
+def admin_dashboard(x_admin_pin: str = Header(default="")) -> Dict[str, Any]:
+    if not db.verify_admin_pin(x_admin_pin):
+        raise HTTPException(status_code=403, detail="Invalid Owner Admin PIN")
+    return {"ok": True, **db.list_admin_state()}
+
+
+@app.post("/api/admin/update-config")
+def admin_update_config(body: AdminUpdateConfigRequest) -> Dict[str, Any]:
+    if not db.verify_admin_pin(body.admin_pin):
+        raise HTTPException(status_code=403, detail="Invalid Owner Admin PIN")
+
+    updates: Dict[str, Any] = {}
+    for field in (
+        "build_price_inr",
+        "free_trial_builds",
+        "upi_id",
+        "upi_payee_name",
+        "razorpay_key_id",
+        "ota_banner_text",
+        "min_supported_version",
+        "latest_version",
+        "kill_switch",
+        "new_admin_pin",
+    ):
+        val = getattr(body, field)
+        if val is not None:
+            updates[field] = val
+
+    cfg = db.update_admin_config(updates) if updates else db.get_public_config()
+    created_code = None
+    if body.create_code_amount_inr and body.create_code_amount_inr > 0:
+        created_code = db.create_recharge_code(
+            amount_inr=body.create_code_amount_inr,
+            max_uses=body.create_code_max_uses,
+            custom_code=body.custom_code,
+        )
+    return {
+        "ok": True,
+        "config": cfg,
+        "created_code": created_code,
+        **db.list_admin_state(),
+    }
+
+
+@app.post("/api/admin/approve-utr")
+def admin_approve_utr(body: AdminApproveUtrRequest) -> Dict[str, Any]:
+    if not db.verify_admin_pin(body.admin_pin):
+        raise HTTPException(status_code=403, detail="Invalid Owner Admin PIN")
+    try:
+        return db.approve_utr(utr_id_or_ref=body.utr_id_or_ref, approve=body.approve)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/ota/skills-manifest")

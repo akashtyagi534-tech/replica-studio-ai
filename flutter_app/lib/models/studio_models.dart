@@ -1,6 +1,7 @@
 class StudioVaultSettings {
   final String backendUrl;
   final String geminiKey;
+  final String deepseekKey;
   final String anthropicKey;
   final String openaiKey;
   final String groqKey;
@@ -8,10 +9,12 @@ class StudioVaultSettings {
   final String githubToken;
   final String githubOwner;
   final bool privateRepo;
+  final String otaConfigUrl;
 
   const StudioVaultSettings({
     required this.backendUrl,
     required this.geminiKey,
+    required this.deepseekKey,
     required this.anthropicKey,
     required this.openaiKey,
     required this.groqKey,
@@ -19,11 +22,13 @@ class StudioVaultSettings {
     required this.githubToken,
     required this.githubOwner,
     required this.privateRepo,
+    required this.otaConfigUrl,
   });
 
   factory StudioVaultSettings.defaults() => const StudioVaultSettings(
-        backendUrl: 'http://10.0.2.2:8000',
+        backendUrl: '',
         geminiKey: '',
+        deepseekKey: '',
         anthropicKey: '',
         openaiKey: '',
         groqKey: '',
@@ -31,11 +36,13 @@ class StudioVaultSettings {
         githubToken: '',
         githubOwner: 'akashtyagi534-tech',
         privateRepo: false,
+        otaConfigUrl: '',
       );
 
   StudioVaultSettings copyWith({
     String? backendUrl,
     String? geminiKey,
+    String? deepseekKey,
     String? anthropicKey,
     String? openaiKey,
     String? groqKey,
@@ -43,10 +50,12 @@ class StudioVaultSettings {
     String? githubToken,
     String? githubOwner,
     bool? privateRepo,
+    String? otaConfigUrl,
   }) {
     return StudioVaultSettings(
       backendUrl: backendUrl ?? this.backendUrl,
       geminiKey: geminiKey ?? this.geminiKey,
+      deepseekKey: deepseekKey ?? this.deepseekKey,
       anthropicKey: anthropicKey ?? this.anthropicKey,
       openaiKey: openaiKey ?? this.openaiKey,
       groqKey: groqKey ?? this.groqKey,
@@ -54,12 +63,14 @@ class StudioVaultSettings {
       githubToken: githubToken ?? this.githubToken,
       githubOwner: githubOwner ?? this.githubOwner,
       privateRepo: privateRepo ?? this.privateRepo,
+      otaConfigUrl: otaConfigUrl ?? this.otaConfigUrl,
     );
   }
 
   Map<String, String> toAiKeysPayload() {
     final map = <String, String>{};
     if (geminiKey.trim().isNotEmpty) map['gemini'] = geminiKey.trim();
+    if (deepseekKey.trim().isNotEmpty) map['deepseek'] = deepseekKey.trim();
     if (anthropicKey.trim().isNotEmpty) map['anthropic'] = anthropicKey.trim();
     if (openaiKey.trim().isNotEmpty) map['openai'] = openaiKey.trim();
     if (groqKey.trim().isNotEmpty) map['groq'] = groqKey.trim();
@@ -67,6 +78,226 @@ class StudioVaultSettings {
   }
 
   int get configuredKeyCount => toAiKeysPayload().length;
+  bool get hasBackendUrl => backendUrl.trim().isNotEmpty;
+}
+
+class RemotePublicConfig {
+  final int buildPriceInr;
+  final int freeTrialBuilds;
+  final String upiId;
+  final String upiPayeeName;
+  final String razorpayKeyId;
+  final String otaBannerText;
+  final String minSupportedVersion;
+  final String latestVersion;
+  final bool killSwitch;
+  final String ownerHandle;
+
+  const RemotePublicConfig({
+    required this.buildPriceInr,
+    required this.freeTrialBuilds,
+    required this.upiId,
+    required this.upiPayeeName,
+    required this.razorpayKeyId,
+    required this.otaBannerText,
+    required this.minSupportedVersion,
+    required this.latestVersion,
+    required this.killSwitch,
+    required this.ownerHandle,
+  });
+
+  factory RemotePublicConfig.defaults() => const RemotePublicConfig(
+        buildPriceInr: 10,
+        freeTrialBuilds: 1,
+        upiId: 'akashtyagi534@okaxis',
+        upiPayeeName: 'Replica Studio AI Pro',
+        razorpayKeyId: '',
+        otaBannerText: '',
+        minSupportedVersion: '3.0.0',
+        latestVersion: '3.0.0',
+        killSwitch: false,
+        ownerHandle: 'akashtyagi534-tech',
+      );
+
+  factory RemotePublicConfig.fromJson(Map<String, dynamic> json) {
+    return RemotePublicConfig(
+      buildPriceInr: (json['build_price_inr'] as num?)?.toInt() ?? 10,
+      freeTrialBuilds: (json['free_trial_builds'] as num?)?.toInt() ?? 1,
+      upiId: (json['upi_id'] ?? 'akashtyagi534@okaxis').toString(),
+      upiPayeeName: (json['upi_payee_name'] ?? 'Replica Studio AI Pro').toString(),
+      razorpayKeyId: (json['razorpay_key_id'] ?? '').toString(),
+      otaBannerText: (json['ota_banner_text'] ?? '').toString(),
+      minSupportedVersion: (json['min_supported_version'] ?? '3.0.0').toString(),
+      latestVersion: (json['latest_version'] ?? '3.0.0').toString(),
+      killSwitch: json['kill_switch'] == true,
+      ownerHandle: (json['owner_handle'] ?? 'akashtyagi534-tech').toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'build_price_inr': buildPriceInr,
+        'free_trial_builds': freeTrialBuilds,
+        'upi_id': upiId,
+        'upi_payee_name': upiPayeeName,
+        'razorpay_key_id': razorpayKeyId,
+        'ota_banner_text': otaBannerText,
+        'min_supported_version': minSupportedVersion,
+        'latest_version': latestVersion,
+        'kill_switch': killSwitch,
+        'owner_handle': ownerHandle,
+      };
+}
+
+class UtrRequestItem {
+  final String id;
+  final String userId;
+  final int amountInr;
+  final String utrRef;
+  final String status;
+  final String createdAt;
+
+  const UtrRequestItem({
+    required this.id,
+    required this.userId,
+    required this.amountInr,
+    required this.utrRef,
+    required this.status,
+    required this.createdAt,
+  });
+
+  factory UtrRequestItem.fromJson(Map<String, dynamic> json) => UtrRequestItem(
+        id: (json['id'] ?? json['request_id'] ?? '').toString(),
+        userId: (json['user_id'] ?? 'default_device').toString(),
+        amountInr: (json['amount_inr'] as num?)?.toInt() ?? 0,
+        utrRef: (json['utr_ref'] ?? '').toString(),
+        status: (json['status'] ?? 'pending').toString(),
+        createdAt: (json['created_at'] ?? '').toString(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'user_id': userId,
+        'amount_inr': amountInr,
+        'utr_ref': utrRef,
+        'status': status,
+        'created_at': createdAt,
+      };
+}
+
+class WalletLedgerEntry {
+  final int deltaInr;
+  final String reason;
+  final String createdAt;
+
+  const WalletLedgerEntry({
+    required this.deltaInr,
+    required this.reason,
+    required this.createdAt,
+  });
+
+  factory WalletLedgerEntry.fromJson(Map<String, dynamic> json) => WalletLedgerEntry(
+        deltaInr: (json['delta_inr'] as num?)?.toInt() ?? 0,
+        reason: (json['reason'] ?? '').toString(),
+        createdAt: (json['created_at'] ?? '').toString(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'delta_inr': deltaInr,
+        'reason': reason,
+        'created_at': createdAt,
+      };
+}
+
+class WalletState {
+  final String userId;
+  final int balanceInr;
+  final int freeTrialsLeft;
+  final int totalBuilds;
+  final int buildPriceInr;
+  final List<String> redeemedCodes;
+  final List<UtrRequestItem> utrRequests;
+  final List<WalletLedgerEntry> ledger;
+
+  const WalletState({
+    required this.userId,
+    required this.balanceInr,
+    required this.freeTrialsLeft,
+    required this.totalBuilds,
+    required this.buildPriceInr,
+    required this.redeemedCodes,
+    required this.utrRequests,
+    required this.ledger,
+  });
+
+  int get paidBuildsLeft => buildPriceInr <= 0 ? 999 : balanceInr ~/ buildPriceInr;
+  int get buildsLeft => freeTrialsLeft + paidBuildsLeft;
+  bool get canBuild => freeTrialsLeft > 0 || balanceInr >= buildPriceInr;
+}
+
+class InstalledAppInfo {
+  final String appName;
+  final String packageName;
+  final String versionName;
+  final int versionCode;
+  final double sizeMb;
+  final String sourceDir;
+  final String iconBase64;
+
+  const InstalledAppInfo({
+    required this.appName,
+    required this.packageName,
+    required this.versionName,
+    required this.versionCode,
+    required this.sizeMb,
+    required this.sourceDir,
+    required this.iconBase64,
+  });
+
+  factory InstalledAppInfo.fromMap(Map<dynamic, dynamic> map) => InstalledAppInfo(
+        appName: (map['appName'] ?? '').toString(),
+        packageName: (map['packageName'] ?? '').toString(),
+        versionName: (map['versionName'] ?? '1.0').toString(),
+        versionCode: (map['versionCode'] as num?)?.toInt() ?? 1,
+        sizeMb: (map['sizeMb'] as num?)?.toDouble() ?? 0.0,
+        sourceDir: (map['sourceDir'] ?? '').toString(),
+        iconBase64: (map['iconBase64'] ?? '').toString(),
+      );
+}
+
+class ApkExtractedMetadata {
+  final String appName;
+  final String packageName;
+  final String versionName;
+  final int versionCode;
+  final int targetSdk;
+  final List<String> activities;
+  final List<String> permissions;
+  final List<String> endpoints;
+  final String reconSummary;
+
+  const ApkExtractedMetadata({
+    required this.appName,
+    required this.packageName,
+    required this.versionName,
+    required this.versionCode,
+    required this.targetSdk,
+    required this.activities,
+    required this.permissions,
+    required this.endpoints,
+    required this.reconSummary,
+  });
+
+  factory ApkExtractedMetadata.fromMap(Map<dynamic, dynamic> map) => ApkExtractedMetadata(
+        appName: (map['appName'] ?? '').toString(),
+        packageName: (map['packageName'] ?? '').toString(),
+        versionName: (map['versionName'] ?? '1.0').toString(),
+        versionCode: (map['versionCode'] as num?)?.toInt() ?? 1,
+        targetSdk: (map['targetSdk'] as num?)?.toInt() ?? 34,
+        activities: ((map['activities'] as List?) ?? const []).map((e) => e.toString()).toList(),
+        permissions: ((map['permissions'] as List?) ?? const []).map((e) => e.toString()).toList(),
+        endpoints: ((map['endpoints'] as List?) ?? const []).map((e) => e.toString()).toList(),
+        reconSummary: (map['reconSummary'] ?? '').toString(),
+      );
 }
 
 class SkillStageSpec {
@@ -197,9 +428,9 @@ class BackendHealthStatus {
     required this.message,
   });
 
-  factory BackendHealthStatus.offline([String msg = 'Offline']) => BackendHealthStatus(
+  factory BackendHealthStatus.offline([String msg = 'Standalone BYOK']) => BackendHealthStatus(
         online: false,
-        version: '-',
+        version: '3.0.0',
         loadedSkills: 11,
         activeProviders: const [],
         message: msg,

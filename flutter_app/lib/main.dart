@@ -8,10 +8,16 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'models/studio_models.dart';
 import 'services/api_client.dart';
+import 'services/app_picker_service.dart';
+import 'services/direct_studio_engine.dart';
 import 'services/vault_storage.dart';
+import 'services/wallet_service.dart';
+import 'widgets/admin_panel_sheet.dart';
 import 'widgets/code_viewer.dart';
 import 'widgets/glass_widgets.dart';
+import 'widgets/installed_app_picker.dart';
 import 'widgets/settings_drawer.dart';
+import 'widgets/wallet_sheet.dart';
 import 'widgets/web_preview.dart';
 import 'widgets/zip_exporter.dart';
 
@@ -56,27 +62,46 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _vault = VaultStorage();
   final _api = StudioApiClient();
+  final _directEngine = DirectStudioEngine();
+  final _walletService = WalletService();
+  final _appPickerService = AppPickerService();
   final _targetCtrl = TextEditingController();
   final _repoCtrl = TextEditingController(text: 'pulse-craft-app');
   final SpeechToText _speech = SpeechToText();
 
   late TabController _tabController;
   StudioVaultSettings _settings = StudioVaultSettings.defaults();
-  BackendHealthStatus _health = BackendHealthStatus.offline('Checking...');
+  BackendHealthStatus _health = BackendHealthStatus.offline('Standalone BYOK');
+  RemotePublicConfig _remoteConfig = RemotePublicConfig.defaults();
+  WalletState _wallet = const WalletState(
+    userId: 'default_device',
+    balanceInr: 0,
+    freeTrialsLeft: 1,
+    totalBuilds: 0,
+    buildPriceInr: 10,
+    redeemedCodes: [],
+    utrRequests: [],
+    ledger: [],
+  );
+
   List<SkillStageSpec> _skills = kDefault11Stages;
-  String _otaVersion = '2.1.0';
+  String _otaVersion = '3.0.0';
 
   String? _projectId;
   String _selectedPlatform = 'web_fullstack';
   int _activeStageNum = 1;
   int _runningStageNum = 0;
   bool _runningAll = false;
+  int _agentCompletedCount = 0;
+  String _agentStatusLabel = '';
   bool _runningRecon = false;
   bool _pushingGitHub = false;
   bool _exportingZip = false;
   bool _listening = false;
   int _previewReloadToken = 0;
 
+  ApkExtractedMetadata? _extractedApkMeta;
+  Map<String, dynamic> _directReconContext = {};
   final Map<int, StageExecutionResult> _stageResults = {};
   List<GeneratedFileItem> _files = [];
   String? _selectedFilePath;
@@ -102,24 +127,46 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     try {
       final loaded = await _vault.loadSettings();
       final ota = await _vault.loadOtaSkills();
+      final cachedCfg = await _walletService.loadCachedConfig();
+      final initialWallet = await _walletService.loadWallet(config: cachedCfg);
       if (!mounted) return;
       setState(() {
         _settings = loaded;
+        _remoteConfig = cachedCfg;
+        _wallet = initialWallet;
         if (ota != null) {
           _skills = ota.skills;
           _otaVersion = ota.version;
         }
       });
     } catch (_) {
-      // Ignore vault load failures in headless widget test environments.
+      // Ignore vault/storage startup issues in headless widget tests.
     }
-    await _refreshHealth();
+    await _refreshHealthAndConfig();
   }
 
-  Future<void> _refreshHealth() async {
-    final h = await _api.checkHealth(_settings.backendUrl);
-    if (!mounted) return;
-    setState(() => _health = h);
+  Future<void> _refreshHealthAndConfig() async {
+    BackendHealthStatus h;
+    if (_settings.hasBackendUrl) {
+      h = await _api.checkHealth(_settings.backendUrl);
+    } else {
+      h = BackendHealthStatus.offline('Direct AI Ready');
+    }
+    try {
+      final sync = await _walletService.syncPublicConfig(
+        backendUrl: _settings.backendUrl,
+        otaConfigUrl: _settings.otaConfigUrl,
+      );
+      if (!mounted) return;
+      setState(() {
+        _health = h;
+        _remoteConfig = sync.config;
+        _wallet = sync.wallet;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _health = h);
+    }
   }
 
   Future<void> _syncOtaSkills(String backendUrl) async {
@@ -176,6 +223,68 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
   }
 
+  Future<void> _openInstalledAppPicker() async {
+    final meta = await showModalBottomSheet<ApkExtractedMetadata>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => InstalledAppPickerSheet(pickerService: _appPickerService),
+    );
+    if (meta == null || !mounted) return;
+
+    final slug = meta.appName
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    setState(() {
+      _extractedApkMeta = meta;
+      _selectedPlatform = 'flutter_android';
+      _targetCtrl.text = meta.reconSummary;
+      _repoCtrl.text = slug.isEmpty ? 'clean-app-rebuild' : '$slug-pro';
+    });
+
+    _toast('Extracted ${meta.appName} (${meta.activities.length} activities, ${meta.endpoints.length} endpoints). Starting 11-stage agent...');
+    await _runFull11StagePipeline(apkMeta: meta);
+  }
+
+  void _openWalletSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => WalletTopUpSheet(
+        walletService: _walletService,
+        initialWallet: _wallet,
+        config: _remoteConfig,
+        backendUrl: _settings.backendUrl,
+        onWalletUpdated: (updated) {
+          if (mounted) setState(() => _wallet = updated);
+        },
+      ),
+    );
+  }
+
+  void _openAdminPanel() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => AdminPanelSheet(
+        walletService: _walletService,
+        initialConfig: _remoteConfig,
+        backendUrl: _settings.backendUrl,
+        onConfigOrWalletChanged: (cfg, updatedWallet) {
+          if (mounted) {
+            setState(() {
+              _remoteConfig = cfg;
+              _wallet = updatedWallet;
+            });
+          }
+        },
+      ),
+    );
+  }
+
   void _autoSuggestRepoName(String raw) {
     final cleaned = raw
         .trim()
@@ -202,22 +311,33 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   Future<void> _runReconOnly() async {
     if (_targetCtrl.text.trim().isEmpty) {
-      _toast('Enter a target website URL or app idea first.', isError: true);
+      _toast('Enter a target URL, app idea, or pick an installed app first.', isError: true);
       return;
     }
     final parsed = _parseTargetInput();
     setState(() => _runningRecon = true);
     try {
-      final res = await _api.runRecon(
-        backendUrl: _settings.backendUrl,
-        targetUrl: parsed.targetUrl,
-        appIdea: parsed.appIdea,
-        repoName: _repoCtrl.text.trim(),
-        platform: _selectedPlatform,
-        projectId: _projectId,
-      );
-      _applyProjectPayload(res['project'] as Map<String, dynamic>?);
-      _toast('Target Recon captured! Running Stage 1 recommended next.');
+      if (_health.online && _settings.hasBackendUrl) {
+        final res = await _api.runRecon(
+          backendUrl: _settings.backendUrl,
+          targetUrl: parsed.targetUrl,
+          appIdea: parsed.appIdea,
+          repoName: _repoCtrl.text.trim(),
+          platform: _selectedPlatform,
+          projectId: _projectId,
+        );
+        _applyProjectPayload(res['project'] as Map<String, dynamic>?);
+        _toast('Backend Target Recon captured!');
+      } else {
+        final ctx = await _directEngine.extractTargetContext(
+          targetUrl: parsed.targetUrl,
+          appIdea: parsed.appIdea,
+          apkMeta: _extractedApkMeta,
+        );
+        if (!mounted) return;
+        setState(() => _directReconContext = ctx);
+        _toast('Direct Phone Recon captured for ${ctx['target_name']}!');
+      }
     } catch (e) {
       _toast('Recon error: $e', isError: true);
     } finally {
@@ -227,7 +347,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   Future<void> _runSingleStage(int stageNum) async {
     if (_targetCtrl.text.trim().isEmpty && _projectId == null) {
-      _toast('Enter a target URL or app idea first.', isError: true);
+      _toast('Enter a target URL, app idea, or pick an installed app first.', isError: true);
       return;
     }
     final parsed = _parseTargetInput();
@@ -236,23 +356,59 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       _runningStageNum = stageNum;
     });
     try {
-      final res = await _api.runStage(
-        backendUrl: _settings.backendUrl,
-        stageNumber: stageNum,
-        vault: _settings,
-        projectId: _projectId,
-        targetUrl: parsed.targetUrl,
-        appIdea: parsed.appIdea,
-        repoName: _repoCtrl.text.trim(),
-        platform: _selectedPlatform,
-        files: _files,
-      );
-      _applyProjectPayload(res['project'] as Map<String, dynamic>?);
-      setState(() {
-        _latestAudits = (res['audits'] as Map<String, dynamic>?) ?? _latestAudits;
-        _previewReloadToken++;
-      });
-      _toast('Stage $stageNum completed via ${res['provider_used']}');
+      if (_health.online && _settings.hasBackendUrl) {
+        final res = await _api.runStage(
+          backendUrl: _settings.backendUrl,
+          stageNumber: stageNum,
+          vault: _settings,
+          projectId: _projectId,
+          targetUrl: parsed.targetUrl,
+          appIdea: parsed.appIdea,
+          repoName: _repoCtrl.text.trim(),
+          platform: _selectedPlatform,
+          files: _files,
+        );
+        _applyProjectPayload(res['project'] as Map<String, dynamic>?);
+        setState(() {
+          _latestAudits = (res['audits'] as Map<String, dynamic>?) ?? _latestAudits;
+          _previewReloadToken++;
+        });
+        _toast('Stage $stageNum completed via ${res['provider_used']}');
+      } else {
+        if (_directReconContext.isEmpty) {
+          _directReconContext = await _directEngine.extractTargetContext(
+            targetUrl: parsed.targetUrl,
+            appIdea: parsed.appIdea,
+            apkMeta: _extractedApkMeta,
+          );
+        }
+        final spec = _skills.firstWhere((s) => s.number == stageNum, orElse: () => _skills.first);
+        final res = await _directEngine.runSingleStageDirect(
+          stageSpec: spec,
+          vault: _settings,
+          targetUrl: parsed.targetUrl,
+          appIdea: parsed.appIdea,
+          repoName: _repoCtrl.text.trim(),
+          platform: _selectedPlatform,
+          reconContext: _directReconContext,
+          priorStages: _stageResults,
+          currentFiles: _files,
+          onFilesUpdated: (updatedFiles, audits) {
+            if (!mounted) return;
+            setState(() {
+              _files = updatedFiles;
+              _latestAudits = audits;
+              _syncSelectedPaths();
+            });
+          },
+        );
+        if (!mounted) return;
+        setState(() {
+          _stageResults[stageNum] = res;
+          _previewReloadToken++;
+        });
+        _toast('Stage $stageNum complete via ${res.providerUsed}');
+      }
     } catch (e) {
       _toast('Stage $stageNum failed: $e', isError: true);
     } finally {
@@ -260,37 +416,108 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
   }
 
-  Future<void> _runFull11StagePipeline() async {
-    if (_targetCtrl.text.trim().isEmpty) {
-      _toast('Enter a target website URL or describe your app idea.', isError: true);
+  Future<void> _runFull11StagePipeline({ApkExtractedMetadata? apkMeta}) async {
+    if (_remoteConfig.killSwitch) {
+      _toast('App updates paused by Owner OTA Kill Switch. Check Admin Console or Update APK.', isError: true);
       return;
     }
+    if (_targetCtrl.text.trim().isEmpty) {
+      _toast('Enter a target URL, describe your app idea, or pick an installed app.', isError: true);
+      return;
+    }
+    if (!_wallet.canBuild) {
+      _toast(
+        'Free trial used! Add ₹50+ via UPI QR or redeem a code (₹${_remoteConfig.buildPriceInr}/build).',
+        isError: true,
+      );
+      _openWalletSheet();
+      return;
+    }
+
     final parsed = _parseTargetInput();
     setState(() {
       _runningAll = true;
       _activeStageNum = 1;
+      _agentCompletedCount = 0;
+      _agentStatusLabel = 'Initializing 11-stage autonomous agent...';
     });
+
     try {
-      final res = await _api.runFullPipeline(
-        backendUrl: _settings.backendUrl,
-        vault: _settings,
-        projectId: _projectId,
-        targetUrl: parsed.targetUrl,
-        appIdea: parsed.appIdea,
-        repoName: _repoCtrl.text.trim(),
-        platform: _selectedPlatform,
+      if (_health.online && _settings.hasBackendUrl) {
+        setState(() => _agentStatusLabel = 'Executing 11 stages via Railway Server...');
+        final res = await _api.runFullPipeline(
+          backendUrl: _settings.backendUrl,
+          vault: _settings,
+          projectId: _projectId,
+          targetUrl: parsed.targetUrl,
+          appIdea: parsed.appIdea,
+          repoName: _repoCtrl.text.trim(),
+          platform: _selectedPlatform,
+        );
+        _applyProjectPayload(res['project'] as Map<String, dynamic>?);
+        setState(() {
+          _latestAudits = (res['audits'] as Map<String, dynamic>?) ?? {};
+          _activeStageNum = 11;
+          _agentCompletedCount = 11;
+          _previewReloadToken++;
+        });
+      } else {
+        final directRes = await _directEngine.runAllStagesDirect(
+          skills: _skills,
+          vault: _settings,
+          targetUrl: parsed.targetUrl,
+          appIdea: parsed.appIdea,
+          repoName: _repoCtrl.text.trim(),
+          platform: _selectedPlatform,
+          apkMeta: apkMeta ?? _extractedApkMeta,
+          onStageComplete: (stageNum, spec, result, files, audits) {
+            if (!mounted) return;
+            setState(() {
+              _stageResults[stageNum] = result;
+              _files = files;
+              _latestAudits = audits;
+              _activeStageNum = stageNum;
+              _agentCompletedCount = stageNum;
+              _agentStatusLabel = '${spec.title} complete via ${result.providerUsed}';
+              _syncSelectedPaths();
+              if (stageNum == 4 || stageNum == 10 || stageNum == 11) {
+                _previewReloadToken++;
+              }
+            });
+          },
+        );
+        if (mounted) {
+          setState(() {
+            _files = directRes.files;
+            _latestAudits = directRes.audits;
+            _previewReloadToken++;
+          });
+        }
+      }
+
+      // Deduct free trial or ₹10 build credit upon successful completion
+      final chargedWallet = await _walletService.chargeForBuild(backendUrl: _settings.backendUrl);
+      if (!mounted) return;
+      setState(() => _wallet = chargedWallet);
+      _toast(
+        'All 11 stages complete! ${_files.length} files generated. Builds left: ${chargedWallet.buildsLeft}.',
       );
-      _applyProjectPayload(res['project'] as Map<String, dynamic>?);
-      setState(() {
-        _latestAudits = (res['audits'] as Map<String, dynamic>?) ?? {};
-        _activeStageNum = 11;
-        _previewReloadToken++;
-      });
-      _toast('All 11 stages complete! ${_files.length} files ready for Preview, ZIP & GitHub.');
     } catch (e) {
       _toast('Pipeline error: $e', isError: true);
     } finally {
       if (mounted) setState(() => _runningAll = false);
+    }
+  }
+
+  void _syncSelectedPaths() {
+    if (_files.isNotEmpty &&
+        (_selectedFilePath == null || !_files.any((f) => f.path == _selectedFilePath))) {
+      final htmlFirst = _files.where((f) => f.path.endsWith('.html')).toList();
+      _selectedFilePath = htmlFirst.isNotEmpty ? htmlFirst.first.path : _files.first.path;
+    }
+    final htmlChoices = _files.where((f) => f.path.endsWith('.html')).toList();
+    if (htmlChoices.isNotEmpty && !htmlChoices.any((f) => f.path == _selectedPreviewPath)) {
+      _selectedPreviewPath = htmlChoices.first.path;
     }
   }
 
@@ -317,15 +544,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         ..clear()
         ..addAll(parsedStages);
       _files = parsedFiles;
-      if (_files.isNotEmpty &&
-          (_selectedFilePath == null || !_files.any((f) => f.path == _selectedFilePath))) {
-        final htmlFirst = _files.where((f) => f.path.endsWith('.html')).toList();
-        _selectedFilePath = htmlFirst.isNotEmpty ? htmlFirst.first.path : _files.first.path;
-      }
-      final htmlChoices = _files.where((f) => f.path.endsWith('.html')).toList();
-      if (htmlChoices.isNotEmpty && !htmlChoices.any((f) => f.path == _selectedPreviewPath)) {
-        _selectedPreviewPath = htmlChoices.first.path;
-      }
+      _syncSelectedPaths();
     });
   }
 
@@ -339,7 +558,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         _previewReloadToken++;
       }
     });
-    if (_projectId != null) {
+    if (_projectId != null && _health.online && _settings.hasBackendUrl) {
       try {
         await _api.saveFiles(
           backendUrl: _settings.backendUrl,
@@ -350,6 +569,8 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       } catch (e) {
         _toast('Updated locally (backend sync skipped: $e)');
       }
+    } else {
+      _toast('Saved edit to $path');
     }
   }
 
@@ -365,15 +586,28 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
     setState(() => _pushingGitHub = true);
     try {
-      final res = await _api.pushProjectToGitHub(
-        backendUrl: _settings.backendUrl,
-        githubToken: _settings.githubToken,
-        githubOwner: _settings.githubOwner,
-        repoName: _repoCtrl.text.trim().isEmpty ? 'replica-studio-app' : _repoCtrl.text.trim(),
-        privateRepo: _settings.privateRepo,
-        projectId: _projectId,
-        files: _files,
-      );
+      final repoName = _repoCtrl.text.trim().isEmpty ? 'replica-studio-app' : _repoCtrl.text.trim();
+      Map<String, dynamic> res;
+      if (_health.online && _settings.hasBackendUrl) {
+        res = await _api.pushProjectToGitHub(
+          backendUrl: _settings.backendUrl,
+          githubToken: _settings.githubToken,
+          githubOwner: _settings.githubOwner,
+          repoName: repoName,
+          privateRepo: _settings.privateRepo,
+          projectId: _projectId,
+          files: _files,
+        );
+      } else {
+        // Direct phone-to-GitHub push (₹0 server cost)
+        res = await _directEngine.pushProjectDirectToGitHub(
+          token: _settings.githubToken,
+          owner: _settings.githubOwner,
+          repoName: repoName,
+          privateRepo: _settings.privateRepo,
+          files: _files,
+        );
+      }
       if (!mounted) return;
       _showGitHubSuccessDialog(res);
     } catch (e) {
@@ -456,21 +690,19 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     try {
       Uint8List bytes;
       final repo = _repoCtrl.text.trim().isEmpty ? 'replica-studio-project' : _repoCtrl.text.trim();
-      try {
-        bytes = await _api.exportZipBytes(
-          backendUrl: _settings.backendUrl,
-          repoName: repo,
-          projectId: _projectId,
-          files: _files,
-        );
-      } catch (_) {
-        // Fallback client-side ZIP assembly using package:archive
-        final archive = Archive();
-        for (final f in _files) {
-          final raw = utf8.encode(f.content);
-          archive.addFile(ArchiveFile('$repo/${f.path}', raw.length, raw));
+      if (_health.online && _settings.hasBackendUrl) {
+        try {
+          bytes = await _api.exportZipBytes(
+            backendUrl: _settings.backendUrl,
+            repoName: repo,
+            projectId: _projectId,
+            files: _files,
+          );
+        } catch (_) {
+          bytes = _buildZipLocally(repo);
         }
-        bytes = Uint8List.fromList(ZipEncoder().encode(archive) ?? const []);
+      } else {
+        bytes = _buildZipLocally(repo);
       }
       final saved = await saveAndShareZipBytes(bytes, '$repo.zip');
       _toast('ZIP ready: $saved');
@@ -479,6 +711,15 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     } finally {
       if (mounted) setState(() => _exportingZip = false);
     }
+  }
+
+  Uint8List _buildZipLocally(String repo) {
+    final archive = Archive();
+    for (final f in _files) {
+      final raw = utf8.encode(f.content);
+      archive.addFile(ArchiveFile('$repo/${f.path}', raw.length, raw));
+    }
+    return Uint8List.fromList(ZipEncoder().encode(archive) ?? const []);
   }
 
   String _activeHtmlForPreview() {
@@ -525,11 +766,12 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         initialSettings: _settings,
         otaVersion: _otaVersion,
         onSyncOta: _syncOtaSkills,
+        onOpenAdminPanel: _openAdminPanel,
         onSave: (updated) async {
           await _vault.saveSettings(updated);
           if (!mounted) return;
           setState(() => _settings = updated);
-          await _refreshHealth();
+          await _refreshHealthAndConfig();
           _toast('Vault saved');
         },
       ),
@@ -545,33 +787,46 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           child: Column(
             children: [
               _buildTopHeader(),
+              _buildWalletAndAdminStrip(),
+              if (_remoteConfig.otaBannerText.trim().isNotEmpty) _buildOtaBanner(),
               Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Column(
-                    children: [
-                      _buildCommandBar(),
-                      const SizedBox(height: 10),
-                      _buildStagePillBar(),
-                      const SizedBox(height: 10),
-                      _buildWorkspaceTabs(),
-                      const SizedBox(height: 8),
-                      Expanded(
-                        child: TabBarView(
-                          controller: _tabController,
+                child: NestedScrollView(
+                  headerSliverBuilder: (context, innerBoxIsScrolled) => [
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Column(
                           children: [
-                            _buildStageOutputTab(activeSpec, activeResult),
-                            CodeTreeEditorWorkspace(
-                              files: _files,
-                              selectedPath: _selectedFilePath,
-                              onSelectPath: (p) => setState(() => _selectedFilePath = p),
-                              onUpdateFile: _saveEditedFile,
-                            ),
-                            _buildLivePreviewTab(),
+                            _buildCommandBar(),
+                            if (_runningAll) ...[
+                              const SizedBox(height: 8),
+                              _buildAutonomousAgentCard(),
+                            ],
+                            const SizedBox(height: 8),
+                            _buildStagePillBar(),
+                            const SizedBox(height: 8),
+                            _buildWorkspaceTabs(),
+                            const SizedBox(height: 8),
                           ],
                         ),
                       ),
-                    ],
+                    ),
+                  ],
+                  body: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: TabBarView(
+                      controller: _tabController,
+                      children: [
+                        _buildStageOutputTab(activeSpec, activeResult),
+                        CodeTreeEditorWorkspace(
+                          files: _files,
+                          selectedPath: _selectedFilePath,
+                          onSelectPath: (p) => setState(() => _selectedFilePath = p),
+                          onUpdateFile: _saveEditedFile,
+                        ),
+                        _buildLivePreviewTab(),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -584,16 +839,22 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   }
 
   Widget _buildTopHeader() {
-    final statusColor = _health.online ? StudioColors.emerald : StudioColors.warning;
+    final statusText = _health.online
+        ? '🟢 Railway Connected'
+        : (_settings.configuredKeyCount > 0 ? '🟢 Direct AI Ready' : '🟡 Direct Studio');
+    final statusColor = _health.online || _settings.configuredKeyCount > 0
+        ? StudioColors.emerald
+        : StudioColors.warning;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
       child: Row(
         children: [
           const GlowingProBadge(),
           const Spacer(),
           InkWell(
             borderRadius: BorderRadius.circular(999),
-            onTap: _refreshHealth,
+            onTap: _refreshHealthAndConfig,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
@@ -601,42 +862,181 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                 borderRadius: BorderRadius.circular(999),
                 border: Border.all(color: statusColor.withOpacity(0.45)),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: statusColor,
-                      shape: BoxShape.circle,
-                      boxShadow: [BoxShadow(color: statusColor, blurRadius: 8)],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    _health.online
-                        ? 'API • ${_health.loadedSkills} Skills'
-                        : 'Offline (${_settings.configuredKeyCount} Vault)',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: statusColor,
-                    ),
-                  ),
-                ],
+              child: Text(
+                statusText,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: statusColor,
+                ),
               ),
             ),
           ),
           const SizedBox(width: 6),
           IconButton(
-            tooltip: 'Settings & API Vault',
+            tooltip: 'BYOK & Backend Vault',
             style: IconButton.styleFrom(
               backgroundColor: StudioColors.glassSurface,
               side: BorderSide(color: Colors.white.withOpacity(0.12)),
             ),
             onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
             icon: const Icon(Icons.settings_rounded, color: StudioColors.cyan, size: 20),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWalletAndAdminStrip() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: _openWalletSheet,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: StudioColors.emerald.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: StudioColors.emerald.withOpacity(0.40)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '💰 Wallet: ₹${_wallet.balanceInr} (${_wallet.buildsLeft} Builds Left)',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF6EE7B7),
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    const Text(
+                      '+ Add',
+                      style: TextStyle(
+                        color: StudioColors.cyan,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: _openAdminPanel,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              decoration: BoxDecoration(
+                color: StudioColors.warning.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: StudioColors.warning.withOpacity(0.45)),
+              ),
+              child: const Text(
+                '👑 Admin',
+                style: TextStyle(
+                  color: StudioColors.warning,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOtaBanner() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: GlassCard(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        borderColor: (_remoteConfig.killSwitch ? StudioColors.danger : StudioColors.cyan).withOpacity(0.5),
+        child: Row(
+          children: [
+            Icon(
+              _remoteConfig.killSwitch ? Icons.warning_amber_rounded : Icons.campaign_rounded,
+              size: 16,
+              color: _remoteConfig.killSwitch ? StudioColors.danger : StudioColors.cyan,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _remoteConfig.otaBannerText,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: _remoteConfig.killSwitch ? StudioColors.danger : StudioColors.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAutonomousAgentCard() {
+    final progress = (_agentCompletedCount / _skills.length).clamp(0.05, 1.0);
+    return GlassCard(
+      padding: const EdgeInsets.all(10),
+      borderColor: StudioColors.cyan.withOpacity(0.5),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.cyan),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'AntiGem Autonomous Agent • Stage $_agentCompletedCount/${_skills.length}',
+                  style: const TextStyle(
+                    color: StudioColors.cyan,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              Text(
+                '${(progress * 100).round()}%',
+                style: const TextStyle(
+                  color: StudioColors.emerald,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 6,
+              color: StudioColors.emerald,
+              backgroundColor: Colors.white10,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            _agentStatusLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: StudioColors.textMuted, fontSize: 11.5),
           ),
         ],
       ),
@@ -657,7 +1057,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                   style: const TextStyle(fontSize: 13.5, color: StudioColors.textPrimary),
                   decoration: InputDecoration(
                     isDense: true,
-                    hintText: 'Target URL (e.g. calendly.com) or Voice/App Idea...',
+                    hintText: 'Target URL, App Idea, or Pick Installed App...',
                     hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 12.5),
                     prefixIcon: const Icon(Icons.travel_explore_rounded, color: StudioColors.cyan, size: 19),
                     filled: true,
@@ -700,6 +1100,24 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               ),
             ],
           ),
+          if (_extractedApkMeta != null) ...[
+            const SizedBox(height: 6),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: StudioColors.cyan.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: StudioColors.cyan.withOpacity(0.35)),
+              ),
+              child: Text(
+                '📦 APK: ${_extractedApkMeta!.packageName} • ${_extractedApkMeta!.activities.length} activities • ${_extractedApkMeta!.endpoints.length} endpoints',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: StudioColors.cyan, fontSize: 11, fontFamily: 'monospace'),
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Row(
             children: [
@@ -757,14 +1175,31 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Row(
             children: [
+              Expanded(
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: StudioColors.emerald,
+                    side: BorderSide(color: StudioColors.emerald.withOpacity(0.45)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: _runningAll ? null : _openInstalledAppPicker,
+                  child: const Text(
+                    '📦 Pick Installed App',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
                   foregroundColor: StudioColors.cyan,
                   side: BorderSide(color: StudioColors.cyan.withOpacity(0.45)),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
                 onPressed: _runningRecon || _runningAll ? null : _runReconOnly,
@@ -774,66 +1209,47 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                         height: 14,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Icon(Icons.radar_rounded, size: 17),
-                label: const Text('Recon', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [StudioColors.emerald, StudioColors.cyan],
-                    ),
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: [
-                      BoxShadow(
-                        color: StudioColors.emerald.withOpacity(0.35),
-                        blurRadius: 16,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.transparent,
-                      shadowColor: Colors.transparent,
-                      foregroundColor: const Color(0xFF042F2E),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    onPressed: _runningAll ? null : _runFull11StagePipeline,
-                    child: _runningAll
-                        ? const Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.2,
-                                  color: Color(0xFF042F2E),
-                                ),
-                              ),
-                              SizedBox(width: 8),
-                              Flexible(
-                                child: Text(
-                                  'RUNNING 11-STAGE FACTORY...',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
-                                ),
-                              ),
-                            ],
-                          )
-                        : const Text(
-                            '🚀 RUN FULL 11-STAGE AUTO-PIPELINE',
-                            textAlign: TextAlign.center,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
-                          ),
-                  ),
-                ),
+                    : const Icon(Icons.radar_rounded, size: 16),
+                label: const Text('Recon', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [StudioColors.emerald, StudioColors.cyan],
+                ),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  BoxShadow(
+                    color: StudioColors.emerald.withOpacity(0.35),
+                    blurRadius: 16,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.transparent,
+                  shadowColor: Colors.transparent,
+                  foregroundColor: const Color(0xFF042F2E),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: _runningAll ? null : () => _runFull11StagePipeline(),
+                child: Text(
+                  _runningAll
+                      ? 'RUNNING 11-STAGE FACTORY...'
+                      : '🚀 RUN FULL 11-STAGE AUTO-PIPELINE (${_wallet.freeTrialsLeft > 0 ? "FREE TRIAL" : "₹${_remoteConfig.buildPriceInr}"})',
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -842,7 +1258,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   Widget _buildStagePillBar() {
     return SizedBox(
-      height: 38,
+      height: 36,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: _skills.length,

@@ -7,6 +7,7 @@ class VaultSettingsDrawer extends StatefulWidget {
   final String otaVersion;
   final Future<void> Function(StudioVaultSettings updated) onSave;
   final Future<void> Function(String backendUrl) onSyncOta;
+  final VoidCallback onOpenAdminPanel;
 
   const VaultSettingsDrawer({
     super.key,
@@ -14,6 +15,7 @@ class VaultSettingsDrawer extends StatefulWidget {
     required this.otaVersion,
     required this.onSave,
     required this.onSyncOta,
+    required this.onOpenAdminPanel,
   });
 
   @override
@@ -23,11 +25,13 @@ class VaultSettingsDrawer extends StatefulWidget {
 class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
   late final TextEditingController _backendCtrl;
   late final TextEditingController _geminiCtrl;
+  late final TextEditingController _deepseekCtrl;
   late final TextEditingController _anthropicCtrl;
   late final TextEditingController _openaiCtrl;
   late final TextEditingController _groqCtrl;
   late final TextEditingController _ghTokenCtrl;
   late final TextEditingController _ghOwnerCtrl;
+  late final TextEditingController _otaUrlCtrl;
   late String _preferredProvider;
   late bool _privateRepo;
   bool _saving = false;
@@ -40,11 +44,13 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
     final s = widget.initialSettings;
     _backendCtrl = TextEditingController(text: s.backendUrl);
     _geminiCtrl = TextEditingController(text: s.geminiKey);
+    _deepseekCtrl = TextEditingController(text: s.deepseekKey);
     _anthropicCtrl = TextEditingController(text: s.anthropicKey);
     _openaiCtrl = TextEditingController(text: s.openaiKey);
     _groqCtrl = TextEditingController(text: s.groqKey);
     _ghTokenCtrl = TextEditingController(text: s.githubToken);
     _ghOwnerCtrl = TextEditingController(text: s.githubOwner);
+    _otaUrlCtrl = TextEditingController(text: s.otaConfigUrl);
     _preferredProvider = s.preferredProvider;
     _privateRepo = s.privateRepo;
   }
@@ -53,17 +59,20 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
   void dispose() {
     _backendCtrl.dispose();
     _geminiCtrl.dispose();
+    _deepseekCtrl.dispose();
     _anthropicCtrl.dispose();
     _openaiCtrl.dispose();
     _groqCtrl.dispose();
     _ghTokenCtrl.dispose();
     _ghOwnerCtrl.dispose();
+    _otaUrlCtrl.dispose();
     super.dispose();
   }
 
   StudioVaultSettings _buildUpdated() => StudioVaultSettings(
         backendUrl: _backendCtrl.text.trim(),
         geminiKey: _geminiCtrl.text.trim(),
+        deepseekKey: _deepseekCtrl.text.trim(),
         anthropicKey: _anthropicCtrl.text.trim(),
         openaiKey: _openaiCtrl.text.trim(),
         groqKey: _groqCtrl.text.trim(),
@@ -73,12 +82,13 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
             ? 'akashtyagi534-tech'
             : _ghOwnerCtrl.text.trim(),
         privateRepo: _privateRepo,
+        otaConfigUrl: _otaUrlCtrl.text.trim(),
       );
 
   @override
   Widget build(BuildContext context) {
     return Drawer(
-      width: 340,
+      width: 344,
       backgroundColor: StudioColors.navyBg,
       child: SafeArea(
         child: Column(
@@ -91,7 +101,7 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
-                      'Studio Key & Backend Vault',
+                      'BYOK & Backend Vault',
                       style: TextStyle(
                         color: StudioColors.textPrimary,
                         fontWeight: FontWeight.w700,
@@ -115,15 +125,8 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
-                  _field(
-                    controller: _backendCtrl,
-                    label: 'FastAPI Backend URL',
-                    hint: 'https://your-app.up.railway.app',
-                    icon: Icons.dns_outlined,
-                  ),
-                  const SizedBox(height: 12),
                   const Text(
-                    'Multi-AI Auto-Fallback Vault',
+                    'Zero-Server BYOK Keys (Runs Directly on Phone)',
                     style: TextStyle(
                       color: StudioColors.cyan,
                       fontWeight: FontWeight.w700,
@@ -139,9 +142,13 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                     items: const [
                       DropdownMenuItem(
                         value: 'auto',
-                        child: Text('Auto Fallback (Gemini → Claude → OpenAI → Groq)', overflow: TextOverflow.ellipsis),
+                        child: Text(
+                          'Auto Fallback (Gemini → DeepSeek → Claude → OpenAI → Groq)',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                       DropdownMenuItem(value: 'gemini', child: Text('Gemini 2.5 Flash / Pro first')),
+                      DropdownMenuItem(value: 'deepseek', child: Text('DeepSeek Chat first')),
                       DropdownMenuItem(value: 'anthropic', child: Text('Anthropic Claude first')),
                       DropdownMenuItem(value: 'openai', child: Text('OpenAI GPT-4o first')),
                       DropdownMenuItem(value: 'groq', child: Text('Groq Llama 3.3 first')),
@@ -151,9 +158,17 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                   const SizedBox(height: 10),
                   _field(
                     controller: _geminiCtrl,
-                    label: 'Gemini API Key',
+                    label: 'Free Gemini API Key',
                     hint: 'AIza...',
                     icon: Icons.auto_awesome_outlined,
+                    obscure: _obscureKeys,
+                  ),
+                  const SizedBox(height: 10),
+                  _field(
+                    controller: _deepseekCtrl,
+                    label: 'DeepSeek API Key',
+                    hint: 'sk-...',
+                    icon: Icons.hub_outlined,
                     obscure: _obscureKeys,
                   ),
                   const SizedBox(height: 10),
@@ -182,7 +197,7 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                   ),
                   const SizedBox(height: 16),
                   const Text(
-                    'GitHub 1-Click Auto-Pusher',
+                    'User GitHub Auto-Pusher',
                     style: TextStyle(
                       color: StudioColors.emerald,
                       fontWeight: FontWeight.w700,
@@ -214,9 +229,32 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                     value: _privateRepo,
                     onChanged: (v) => setState(() => _privateRepo = v),
                   ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Optional Railway Server & OTA Config',
+                    style: TextStyle(
+                      color: StudioColors.textMuted,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
                   const SizedBox(height: 8),
+                  _field(
+                    controller: _backendCtrl,
+                    label: 'Own Railway Server URL (Optional)',
+                    hint: 'Leave empty for ₹0 phone-direct BYOK',
+                    icon: Icons.dns_outlined,
+                  ),
+                  const SizedBox(height: 10),
+                  _field(
+                    controller: _otaUrlCtrl,
+                    label: 'OTA Config JSON URL (Optional)',
+                    hint: 'https://raw.githubusercontent.com/...',
+                    icon: Icons.cloud_sync_outlined,
+                  ),
+                  const SizedBox(height: 10),
                   OutlinedButton.icon(
-                    onPressed: _syncing
+                    onPressed: _syncing || _backendCtrl.text.trim().isEmpty
                         ? null
                         : () async {
                             setState(() => _syncing = true);
@@ -234,6 +272,19 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                           )
                         : const Icon(Icons.sync_rounded, size: 18),
                     label: Text('Sync 11 OTA Skills (v${widget.otaVersion})'),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: StudioColors.warning,
+                      side: BorderSide(color: StudioColors.warning.withOpacity(0.5)),
+                    ),
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      widget.onOpenAdminPanel();
+                    },
+                    icon: const Icon(Icons.workspace_premium_rounded, size: 18),
+                    label: const Text('👑 Open Owner Admin Console'),
                   ),
                 ],
               ),

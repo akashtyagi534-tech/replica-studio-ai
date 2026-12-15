@@ -2,12 +2,48 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import re
 import sqlite3
 import threading
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+
+
+_COUPON_HMAC_SECRET = os.environ.get("REPLICA_COUPON_SECRET", "ReplicaStudioProV3CouponLedgerKey")
+
+
+def _sign_coupon_token(amount_inr: int, nonce: str) -> str:
+    msg = f"RPRO|{amount_inr}|{nonce.upper()}".encode("utf-8")
+    return hmac.new(_COUPON_HMAC_SECRET.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:8].upper()
+
+
+def parse_signed_coupon(code: str) -> Optional[int]:
+    """Validate an offline/online HMAC-signed coupon of format RPRO-<AMT>-<NONCE>-<SIG8>."""
+    parts = (code or "").strip().upper().split("-")
+    if len(parts) != 4 or parts[0] != "RPRO":
+        return None
+    try:
+        amt = int(parts[1])
+    except ValueError:
+        return None
+    if amt <= 0 or amt > 100000:
+        return None
+    nonce, sig = parts[2], parts[3]
+    if not re.match(r"^[A-Z0-9]{4,12}$", nonce) or len(sig) != 8:
+        return None
+    expected = _sign_coupon_token(amt, nonce)
+    return amt if hmac.compare_digest(sig, expected) else None
+
+
+def generate_signed_coupon(amount_inr: int, nonce: Optional[str] = None) -> str:
+    clean_nonce = re.sub(r"[^A-Z0-9]", "", (nonce or uuid.uuid4().hex[:6]).upper())[:8] or "PRO100"
+    sig = _sign_coupon_token(amount_inr, clean_nonce)
+    return f"RPRO-{amount_inr}-{clean_nonce}-{sig}"
 
 
 def utc_now() -> str:
@@ -79,8 +115,86 @@ class StudioDatabase:
                         UNIQUE(project_id, path),
                         FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
                     );
+
+                    CREATE TABLE IF NOT EXISTS app_config (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        build_price_inr INTEGER NOT NULL DEFAULT 10,
+                        free_trial_builds INTEGER NOT NULL DEFAULT 1,
+                        upi_id TEXT NOT NULL DEFAULT 'akashtyagi534@okaxis',
+                        upi_payee_name TEXT NOT NULL DEFAULT 'Replica Studio AI Pro',
+                        razorpay_key_id TEXT NOT NULL DEFAULT '',
+                        ota_banner_text TEXT NOT NULL DEFAULT '',
+                        min_supported_version TEXT NOT NULL DEFAULT '3.0.0',
+                        latest_version TEXT NOT NULL DEFAULT '3.0.0',
+                        kill_switch INTEGER NOT NULL DEFAULT 0,
+                        owner_handle TEXT NOT NULL DEFAULT 'akashtyagi534-tech',
+                        admin_pin TEXT NOT NULL DEFAULT 'ReplicaAdmin2026',
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS wallets (
+                        user_id TEXT PRIMARY KEY,
+                        balance_inr INTEGER NOT NULL DEFAULT 0,
+                        free_trials_left INTEGER NOT NULL DEFAULT 1,
+                        total_builds INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS utr_requests (
+                        id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL,
+                        amount_inr INTEGER NOT NULL,
+                        utr_ref TEXT NOT NULL UNIQUE,
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        note TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        reviewed_at TEXT NOT NULL DEFAULT ''
+                    );
+
+                    CREATE TABLE IF NOT EXISTS recharge_codes (
+                        code TEXT PRIMARY KEY,
+                        amount_inr INTEGER NOT NULL,
+                        max_uses INTEGER NOT NULL DEFAULT 1,
+                        used_count INTEGER NOT NULL DEFAULT 0,
+                        active INTEGER NOT NULL DEFAULT 1,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS redeemed_codes (
+                        user_id TEXT NOT NULL,
+                        code TEXT NOT NULL,
+                        amount_inr INTEGER NOT NULL,
+                        redeemed_at TEXT NOT NULL,
+                        PRIMARY KEY (user_id, code)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS wallet_ledger (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id TEXT NOT NULL,
+                        delta_inr INTEGER NOT NULL,
+                        reason TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
                     """
                 )
+                existing_cfg = conn.execute("SELECT id FROM app_config WHERE id = 1").fetchone()
+                if existing_cfg is None:
+                    conn.execute(
+                        """
+                        INSERT INTO app_config (
+                            id, build_price_inr, free_trial_builds, upi_id, upi_payee_name,
+                            razorpay_key_id, ota_banner_text, min_supported_version,
+                            latest_version, kill_switch, owner_handle, admin_pin, updated_at
+                        ) VALUES (1, 10, 1, ?, ?, ?, '', '3.0.0', '3.0.0', 0, 'akashtyagi534-tech', ?, ?)
+                        """,
+                        (
+                            os.environ.get("REPLICA_OWNER_UPI", "akashtyagi534@okaxis"),
+                            os.environ.get("REPLICA_UPI_PAYEE", "Replica Studio AI Pro"),
+                            os.environ.get("RAZORPAY_KEY_ID", ""),
+                            os.environ.get("REPLICA_ADMIN_PIN", "ReplicaAdmin2026"),
+                            utc_now(),
+                        ),
+                    )
                 conn.commit()
             finally:
                 conn.close()
@@ -332,6 +446,381 @@ class StudioDatabase:
                 f_count = conn.execute("SELECT COUNT(*) FROM project_files").fetchone()[0]
                 s_count = conn.execute("SELECT COUNT(*) FROM stage_runs").fetchone()[0]
                 return {"projects": p_count, "files": f_count, "stage_runs": s_count}
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Remote Config, ₹10 Per-Build Wallet, UPI UTR & Owner Admin Methods
+    # ------------------------------------------------------------------
+
+    def get_public_config(self) -> Dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM app_config WHERE id = 1").fetchone()
+                if row is None:
+                    return {
+                        "build_price_inr": 10,
+                        "free_trial_builds": 1,
+                        "upi_id": "akashtyagi534@okaxis",
+                        "upi_payee_name": "Replica Studio AI Pro",
+                        "razorpay_key_id": "",
+                        "ota_banner_text": "",
+                        "min_supported_version": "3.0.0",
+                        "latest_version": "3.0.0",
+                        "kill_switch": False,
+                        "owner_handle": "akashtyagi534-tech",
+                        "updated_at": utc_now(),
+                    }
+                return {
+                    "build_price_inr": int(row["build_price_inr"]),
+                    "free_trial_builds": int(row["free_trial_builds"]),
+                    "upi_id": row["upi_id"],
+                    "upi_payee_name": row["upi_payee_name"],
+                    "razorpay_key_id": row["razorpay_key_id"],
+                    "ota_banner_text": row["ota_banner_text"],
+                    "min_supported_version": row["min_supported_version"],
+                    "latest_version": row["latest_version"],
+                    "kill_switch": bool(row["kill_switch"]),
+                    "owner_handle": row["owner_handle"],
+                    "updated_at": row["updated_at"],
+                }
+            finally:
+                conn.close()
+
+    def verify_admin_pin(self, admin_pin: str) -> bool:
+        candidate = (admin_pin or "").strip()
+        if not candidate:
+            return False
+        env_pin = os.environ.get("REPLICA_ADMIN_PIN", "").strip()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT admin_pin FROM app_config WHERE id = 1").fetchone()
+                stored_pin = row["admin_pin"] if row else "ReplicaAdmin2026"
+            finally:
+                conn.close()
+        if env_pin and hmac.compare_digest(candidate, env_pin):
+            return True
+        return hmac.compare_digest(candidate, stored_pin)
+
+    def update_admin_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        now = utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM app_config WHERE id = 1").fetchone()
+                current = dict(row) if row else {}
+                build_price = max(0, int(updates.get("build_price_inr", current.get("build_price_inr", 10))))
+                free_trials = max(0, int(updates.get("free_trial_builds", current.get("free_trial_builds", 1))))
+                upi_id = str(updates.get("upi_id", current.get("upi_id", "akashtyagi534@okaxis"))).strip()
+                upi_payee = str(updates.get("upi_payee_name", current.get("upi_payee_name", "Replica Studio AI Pro"))).strip()
+                rzp_key = str(updates.get("razorpay_key_id", current.get("razorpay_key_id", ""))).strip()
+                banner = str(updates.get("ota_banner_text", current.get("ota_banner_text", ""))).strip()
+                min_ver = str(updates.get("min_supported_version", current.get("min_supported_version", "3.0.0"))).strip()
+                latest_ver = str(updates.get("latest_version", current.get("latest_version", "3.0.0"))).strip()
+                kill_sw = 1 if bool(updates.get("kill_switch", bool(current.get("kill_switch", 0)))) else 0
+                new_pin = str(updates.get("new_admin_pin") or "").strip() or current.get("admin_pin", "ReplicaAdmin2026")
+                conn.execute(
+                    """
+                    UPDATE app_config SET
+                        build_price_inr = ?,
+                        free_trial_builds = ?,
+                        upi_id = ?,
+                        upi_payee_name = ?,
+                        razorpay_key_id = ?,
+                        ota_banner_text = ?,
+                        min_supported_version = ?,
+                        latest_version = ?,
+                        kill_switch = ?,
+                        admin_pin = ?,
+                        updated_at = ?
+                    WHERE id = 1
+                    """,
+                    (
+                        build_price,
+                        free_trials,
+                        upi_id,
+                        upi_payee,
+                        rzp_key,
+                        banner,
+                        min_ver,
+                        latest_ver,
+                        kill_sw,
+                        new_pin,
+                        now,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return self.get_public_config()
+
+    def get_or_create_wallet(self, user_id: str) -> Dict[str, Any]:
+        uid = (user_id or "default_device").strip()[:80]
+        cfg = self.get_public_config()
+        now = utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM wallets WHERE user_id = ?", (uid,)).fetchone()
+                if row is None:
+                    conn.execute(
+                        """
+                        INSERT INTO wallets (user_id, balance_inr, free_trials_left, total_builds, updated_at)
+                        VALUES (?, 0, ?, 0, ?)
+                        """,
+                        (uid, cfg["free_trial_builds"], now),
+                    )
+                    conn.commit()
+                    row = conn.execute("SELECT * FROM wallets WHERE user_id = ?", (uid,)).fetchone()
+                ledger = conn.execute(
+                    "SELECT delta_inr, reason, created_at FROM wallet_ledger WHERE user_id = ? ORDER BY id DESC LIMIT 20",
+                    (uid,),
+                ).fetchall()
+                price = max(1, cfg["build_price_inr"])
+                paid_builds = int(row["balance_inr"]) // price if cfg["build_price_inr"] > 0 else 999
+                return {
+                    "user_id": row["user_id"],
+                    "balance_inr": int(row["balance_inr"]),
+                    "free_trials_left": int(row["free_trials_left"]),
+                    "total_builds": int(row["total_builds"]),
+                    "build_price_inr": cfg["build_price_inr"],
+                    "builds_available": int(row["free_trials_left"]) + paid_builds,
+                    "ledger": [dict(x) for x in ledger],
+                    "updated_at": row["updated_at"],
+                }
+            finally:
+                conn.close()
+
+    def submit_utr(self, user_id: str, amount_inr: int, utr_ref: str, note: str = "") -> Dict[str, Any]:
+        uid = (user_id or "default_device").strip()[:80]
+        clean_utr = re.sub(r"\s+", "", (utr_ref or "").strip().upper())
+        if len(clean_utr) < 6:
+            raise ValueError("UTR reference must be at least 6 characters.")
+        if amount_inr <= 0 or amount_inr > 100000:
+            raise ValueError("Amount must be between ₹1 and ₹100000.")
+        self.get_or_create_wallet(uid)
+        req_id = f"utr_{uuid.uuid4().hex[:10]}"
+        now = utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                dup = conn.execute("SELECT id FROM utr_requests WHERE utr_ref = ?", (clean_utr,)).fetchone()
+                if dup is not None:
+                    raise ValueError(f"UTR {clean_utr} was already submitted.")
+                conn.execute(
+                    """
+                    INSERT INTO utr_requests (id, user_id, amount_inr, utr_ref, status, note, created_at, reviewed_at)
+                    VALUES (?, ?, ?, ?, 'pending', ?, ?, '')
+                    """,
+                    (req_id, uid, int(amount_inr), clean_utr, (note or "").strip()[:160], now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "ok": True,
+            "request_id": req_id,
+            "user_id": uid,
+            "amount_inr": int(amount_inr),
+            "utr_ref": clean_utr,
+            "status": "pending",
+            "created_at": now,
+        }
+
+    def approve_utr(self, utr_id_or_ref: str, approve: bool = True) -> Dict[str, Any]:
+        key = (utr_id_or_ref or "").strip()
+        if not key:
+            raise ValueError("utr_id or utr_ref is required.")
+        now = utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM utr_requests WHERE id = ? OR utr_ref = ?",
+                    (key, key.upper()),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("UTR request not found.")
+                if row["status"] != "pending":
+                    raise ValueError(f"UTR already {row['status']}.")
+                new_status = "approved" if approve else "rejected"
+                conn.execute(
+                    "UPDATE utr_requests SET status = ?, reviewed_at = ? WHERE id = ?",
+                    (new_status, now, row["id"]),
+                )
+                uid = row["user_id"]
+                amt = int(row["amount_inr"])
+                if approve:
+                    w = conn.execute("SELECT user_id FROM wallets WHERE user_id = ?", (uid,)).fetchone()
+                    if w is None:
+                        conn.execute(
+                            "INSERT INTO wallets (user_id, balance_inr, free_trials_left, total_builds, updated_at) VALUES (?, ?, 1, 0, ?)",
+                            (uid, amt, now),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE wallets SET balance_inr = balance_inr + ?, updated_at = ? WHERE user_id = ?",
+                            (amt, now, uid),
+                        )
+                    conn.execute(
+                        "INSERT INTO wallet_ledger (user_id, delta_inr, reason, created_at) VALUES (?, ?, ?, ?)",
+                        (uid, amt, f"UPI Top-Up Approved ({row['utr_ref']})", now),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        wallet = self.get_or_create_wallet(uid)
+        return {
+            "ok": True,
+            "request_id": row["id"],
+            "utr_ref": row["utr_ref"],
+            "status": new_status,
+            "amount_inr": amt,
+            "wallet": wallet,
+        }
+
+    def create_recharge_code(
+        self, amount_inr: int, max_uses: int = 1, custom_code: str = ""
+    ) -> Dict[str, Any]:
+        if amount_inr <= 0 or amount_inr > 100000:
+            raise ValueError("Code amount must be between ₹1 and ₹100000.")
+        code = (custom_code or "").strip().upper() or generate_signed_coupon(int(amount_inr))
+        now = utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO recharge_codes (code, amount_inr, max_uses, used_count, active, created_at)
+                    VALUES (?, ?, ?, 0, 1, ?)
+                    ON CONFLICT(code) DO UPDATE SET
+                        amount_inr = excluded.amount_inr,
+                        max_uses = excluded.max_uses,
+                        active = 1
+                    """,
+                    (code, int(amount_inr), max(1, int(max_uses)), now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {"code": code, "amount_inr": int(amount_inr), "max_uses": max(1, int(max_uses))}
+
+    def redeem_recharge_code(self, user_id: str, code: str) -> Dict[str, Any]:
+        uid = (user_id or "default_device").strip()[:80]
+        clean_code = (code or "").strip().upper()
+        if not clean_code:
+            raise ValueError("Recharge code is required.")
+        self.get_or_create_wallet(uid)
+        now = utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                already = conn.execute(
+                    "SELECT 1 FROM redeemed_codes WHERE user_id = ? AND code = ?",
+                    (uid, clean_code),
+                ).fetchone()
+                if already is not None:
+                    raise ValueError("You have already redeemed this code.")
+
+                db_row = conn.execute(
+                    "SELECT * FROM recharge_codes WHERE code = ?", (clean_code,)
+                ).fetchone()
+                if db_row is not None:
+                    if not db_row["active"] or int(db_row["used_count"]) >= int(db_row["max_uses"]):
+                        raise ValueError("Recharge code is exhausted or inactive.")
+                    credit_amt = int(db_row["amount_inr"])
+                    conn.execute(
+                        "UPDATE recharge_codes SET used_count = used_count + 1 WHERE code = ?",
+                        (clean_code,),
+                    )
+                else:
+                    signed_amt = parse_signed_coupon(clean_code)
+                    if signed_amt is None:
+                        raise ValueError("Invalid or expired recharge code.")
+                    credit_amt = signed_amt
+
+                conn.execute(
+                    "INSERT INTO redeemed_codes (user_id, code, amount_inr, redeemed_at) VALUES (?, ?, ?, ?)",
+                    (uid, clean_code, credit_amt, now),
+                )
+                conn.execute(
+                    "UPDATE wallets SET balance_inr = balance_inr + ?, updated_at = ? WHERE user_id = ?",
+                    (credit_amt, now, uid),
+                )
+                conn.execute(
+                    "INSERT INTO wallet_ledger (user_id, delta_inr, reason, created_at) VALUES (?, ?, ?, ?)",
+                    (uid, credit_amt, f"Recharge Code ({clean_code})", now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        wallet = self.get_or_create_wallet(uid)
+        return {"ok": True, "credited_inr": credit_amt, "code": clean_code, "wallet": wallet}
+
+    def charge_build(self, user_id: str) -> Dict[str, Any]:
+        uid = (user_id or "default_device").strip()[:80]
+        wallet = self.get_or_create_wallet(uid)
+        cfg = self.get_public_config()
+        price = max(0, int(cfg["build_price_inr"]))
+        now = utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                if wallet["free_trials_left"] > 0:
+                    conn.execute(
+                        "UPDATE wallets SET free_trials_left = free_trials_left - 1, total_builds = total_builds + 1, updated_at = ? WHERE user_id = ?",
+                        (now, uid),
+                    )
+                    conn.execute(
+                        "INSERT INTO wallet_ledger (user_id, delta_inr, reason, created_at) VALUES (?, 0, 'Free Trial App Build', ?)",
+                        (uid, now),
+                    )
+                    charged = 0
+                    used_trial = True
+                elif wallet["balance_inr"] >= price:
+                    conn.execute(
+                        "UPDATE wallets SET balance_inr = balance_inr - ?, total_builds = total_builds + 1, updated_at = ? WHERE user_id = ?",
+                        (price, now, uid),
+                    )
+                    conn.execute(
+                        "INSERT INTO wallet_ledger (user_id, delta_inr, reason, created_at) VALUES (?, ?, '11-Stage App Build', ?)",
+                        (uid, -price, now),
+                    )
+                    charged = price
+                    used_trial = False
+                else:
+                    raise ValueError(
+                        f"Insufficient balance (₹{wallet['balance_inr']}). Need ₹{price} per build."
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "ok": True,
+            "charged_inr": charged,
+            "used_free_trial": used_trial,
+            "wallet": self.get_or_create_wallet(uid),
+        }
+
+    def list_admin_state(self) -> Dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                utrs = conn.execute(
+                    "SELECT * FROM utr_requests ORDER BY created_at DESC LIMIT 50"
+                ).fetchall()
+                codes = conn.execute(
+                    "SELECT * FROM recharge_codes ORDER BY created_at DESC LIMIT 30"
+                ).fetchall()
+                wallets_count = conn.execute("SELECT COUNT(*) FROM wallets").fetchone()[0]
+                return {
+                    "config": self.get_public_config(),
+                    "utr_requests": [dict(u) for u in utrs],
+                    "recharge_codes": [dict(c) for c in codes],
+                    "wallets_count": wallets_count,
+                }
             finally:
                 conn.close()
 

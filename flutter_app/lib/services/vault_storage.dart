@@ -5,6 +5,7 @@ import '../models/studio_models.dart';
 class VaultStorage {
   static const _kBackendUrl = 'vault_backend_url';
   static const _kGeminiKey = 'vault_gemini_key';
+  static const _kDeepseekKey = 'vault_deepseek_key';
   static const _kAnthropicKey = 'vault_anthropic_key';
   static const _kOpenAiKey = 'vault_openai_key';
   static const _kGroqKey = 'vault_groq_key';
@@ -12,6 +13,7 @@ class VaultStorage {
   static const _kGithubToken = 'vault_github_token';
   static const _kGithubOwner = 'vault_github_owner';
   static const _kPrivateRepo = 'vault_private_repo';
+  static const _kOtaConfigUrl = 'vault_ota_config_url';
   static const _kOtaManifest = 'vault_ota_manifest_json';
 
   Future<StudioVaultSettings> loadSettings() async {
@@ -20,6 +22,7 @@ class VaultStorage {
     return StudioVaultSettings(
       backendUrl: prefs.getString(_kBackendUrl) ?? defaults.backendUrl,
       geminiKey: prefs.getString(_kGeminiKey) ?? '',
+      deepseekKey: prefs.getString(_kDeepseekKey) ?? '',
       anthropicKey: prefs.getString(_kAnthropicKey) ?? '',
       openaiKey: prefs.getString(_kOpenAiKey) ?? '',
       groqKey: prefs.getString(_kGroqKey) ?? '',
@@ -27,6 +30,7 @@ class VaultStorage {
       githubToken: prefs.getString(_kGithubToken) ?? '',
       githubOwner: prefs.getString(_kGithubOwner) ?? defaults.githubOwner,
       privateRepo: prefs.getBool(_kPrivateRepo) ?? false,
+      otaConfigUrl: prefs.getString(_kOtaConfigUrl) ?? '',
     );
   }
 
@@ -34,6 +38,7 @@ class VaultStorage {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kBackendUrl, settings.backendUrl.trim());
     await prefs.setString(_kGeminiKey, settings.geminiKey.trim());
+    await prefs.setString(_kDeepseekKey, settings.deepseekKey.trim());
     await prefs.setString(_kAnthropicKey, settings.anthropicKey.trim());
     await prefs.setString(_kOpenAiKey, settings.openaiKey.trim());
     await prefs.setString(_kGroqKey, settings.groqKey.trim());
@@ -44,6 +49,7 @@ class VaultStorage {
       settings.githubOwner.trim().isEmpty ? 'akashtyagi534-tech' : settings.githubOwner.trim(),
     );
     await prefs.setBool(_kPrivateRepo, settings.privateRepo);
+    await prefs.setString(_kOtaConfigUrl, settings.otaConfigUrl.trim());
   }
 
   Future<void> saveOtaSkills(List<SkillStageSpec> skills, String version) async {
@@ -76,7 +82,7 @@ class VaultStorage {
           .map(SkillStageSpec.fromJson)
           .toList();
       if (list.isEmpty) return null;
-      return (version: (decoded['version'] ?? '2.1.0').toString(), skills: list);
+      return (version: (decoded['version'] ?? '3.0.0').toString(), skills: list);
     } catch (_) {
       return null;
     }

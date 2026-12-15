@@ -1,4 +1,4 @@
-"""Multi-AI Auto-Fallback Router supporting Gemini, Anthropic, OpenAI, and Groq."""
+"""Multi-AI Auto-Fallback Router supporting Gemini, DeepSeek, Anthropic, OpenAI, and Groq."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 
-DEFAULT_PROVIDER_ORDER = ["gemini", "anthropic", "openai", "groq"]
+DEFAULT_PROVIDER_ORDER = ["gemini", "deepseek", "anthropic", "openai", "groq"]
 
 
 def resolve_keys(client_keys: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -18,6 +18,7 @@ def resolve_keys(client_keys: Optional[Dict[str, str]] = None) -> Dict[str, str]
     keys = client_keys or {}
     return {
         "gemini": (keys.get("gemini") or os.environ.get("GEMINI_API_KEY") or "").strip(),
+        "deepseek": (keys.get("deepseek") or os.environ.get("DEEPSEEK_API_KEY") or "").strip(),
         "anthropic": (keys.get("anthropic") or os.environ.get("ANTHROPIC_API_KEY") or "").strip(),
         "openai": (keys.get("openai") or os.environ.get("OPENAI_API_KEY") or "").strip(),
         "groq": (keys.get("groq") or os.environ.get("GROQ_API_KEY") or "").strip(),
@@ -187,6 +188,15 @@ async def generate_with_fallback(
             try:
                 if provider == "gemini":
                     raw, model = await _call_gemini(client, key, system_prompt, user_prompt)
+                elif provider == "deepseek":
+                    raw, model = await _call_openai_compatible(
+                        client,
+                        "https://api.deepseek.com/chat/completions",
+                        key,
+                        ["deepseek-chat"],
+                        system_prompt,
+                        user_prompt,
+                    )
                 elif provider == "anthropic":
                     raw, model = await _call_anthropic(client, key, system_prompt, user_prompt)
                 elif provider == "openai":

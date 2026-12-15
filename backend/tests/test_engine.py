@@ -13,7 +13,8 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from database import StudioDatabase  # noqa: E402
+from ai_router import active_providers, resolve_keys  # noqa: E402
+from database import StudioDatabase, generate_signed_coupon, parse_signed_coupon  # noqa: E402
 from github_pusher import prepare_files_with_ci, push_project_to_github  # noqa: E402
 from pro_tools import brand_sweep, contrast_audit, listing_lint, parity_audit  # noqa: E402
 from skills_engine import (  # noqa: E402
@@ -239,6 +240,44 @@ class CoreEngineTests(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertEqual(res["commit_sha"], "new_commit_sha")
             self.assertIn("Dockerfile", res["injected_files"])
+
+    def test_deepseek_key_resolution_and_wallet_lifecycle(self) -> None:
+        resolved = resolve_keys({"deepseek": "ds-test-123", "gemini": "gm-test-456"})
+        self.assertEqual(resolved["deepseek"], "ds-test-123")
+        self.assertIn("deepseek", active_providers({"deepseek": "ds-test-123"}))
+
+        uid = "device_test_01"
+        wallet = self.db.get_or_create_wallet(uid)
+        self.assertEqual(wallet["free_trials_left"], 1)
+        self.assertEqual(wallet["balance_inr"], 0)
+
+        # Free trial build costs ₹0
+        c1 = self.db.charge_build(uid)
+        self.assertTrue(c1["used_free_trial"])
+        self.assertEqual(c1["charged_inr"], 0)
+
+        # Next build requires ₹10
+        with self.assertRaises(ValueError):
+            self.db.charge_build(uid)
+
+        # Signed coupon generation & redemption
+        code = generate_signed_coupon(50, "TEST50")
+        self.assertEqual(parse_signed_coupon(code), 50)
+        red = self.db.redeem_recharge_code(uid, code)
+        self.assertEqual(red["credited_inr"], 50)
+        self.assertEqual(red["wallet"]["balance_inr"], 50)
+
+        # UTR submit & admin approve
+        utr = self.db.submit_utr(uid, 100, "UTR123456789012")
+        self.assertEqual(utr["status"], "pending")
+        app_res = self.db.approve_utr(utr["request_id"], approve=True)
+        self.assertEqual(app_res["wallet"]["balance_inr"], 150)
+
+        # Paid ₹10 build deduction
+        c2 = self.db.charge_build(uid)
+        self.assertFalse(c2["used_free_trial"])
+        self.assertEqual(c2["charged_inr"], 10)
+        self.assertEqual(c2["wallet"]["balance_inr"], 140)
 
 
 if __name__ == "__main__":
