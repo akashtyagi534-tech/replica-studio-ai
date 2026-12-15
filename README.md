@@ -1,16 +1,21 @@
-# ForgePilot AI (v5.0.0)
+# ForgePilot AI (v5.2.0)
 
-Autonomous **11-Stage Clean-Room Software Factory** featuring custom **ForgePilot AI** hexagon-spark branding & adaptive Android launcher icons, **AntiGem-Style Detailed Execution Reports & Live GitHub APK Build Tracker**, **Voice Input (`🎤 Mic`) + Hindi/English Voice Read-Aloud (`🔊 Listen / Auto-Speak` via `flutter_tts`)**, **Smart Wallet Guard + Free Sandbox Mode (`₹0` during testing / template builds)**, **Zero-Server BYOK Mode** (**DeepSeek / Gemini / Claude / OpenAI / Groq** + direct phone-to-GitHub atomic pushes), **Installed Apps Quick-Strip & Local `.apk` Picker**, and **Owner Admin Console**.
+Autonomous **App Upgrader, 11-Stage Software Factory & 2-Way OTA Self-Updater** featuring custom **ForgePilot AI** hexagon-spark branding & adaptive Android launcher icons, **In-App GitHub Release APK Self-Updater (`FileProvider`)**, **Live GitHub `ota_manifest.json` Skills/Config Sync**, **Smart "Before vs After" App Upgrader Engine**, **AntiGem Interactive Credential Setup (`Gemini` / `DeepSeek` / `GitHub` / `Railway` 1-Click Cloud Deploy)**, **File Diffs & GitHub Actions APK Tracker**, **Voice Input (`🎤`) + Hindi/English Read-Aloud (`🔊` via `flutter_tts`)**, and **Free Sandbox Mode**.
 
 Synthesizes all 11 methodologies from [replica-skill](https://github.com/Jakeschincariol/replica-skill):
 `Recon → Architect → Design → Build → Backend → Test → Diff → Entrepreneur → Brand → Launch → Deploy`.
 
-## What's New in v5.0.0
+## What's New in v5.2.0
 
-- **Complete Rebrand to `ForgePilot AI` + Custom Vector Brand Logo:** Updated Android launcher (`android:label="ForgePilot AI"`), custom adaptive hexagon-spark vector emblem in both the Flutter header (`ForgePilotLogoMark`) and Android launcher icons, Web manifest, and backend `/api/health`.
-- **Smart Wallet Guard & `🆓 Free / Unlimited Sandbox Mode`:** Enabled ON by default in the Admin Console so **₹0** is deducted during testing. Even when Paid Mode is turned ON, template builds (`on_device_synthesizer` / `local_pro_engine`) and ZIP exports stay **₹0**, charging only once a real AI-generated build is pushed to GitHub.
-- **AntiGem Detailed Changelog Reports & Live GitHub APK Build Tracker:** Every build/chat edit outputs exact created/updated files, flags missing AI/GitHub keys with a 1-tap **`⚙️ Add Keys Now`** chat button, and after pushing to GitHub shows a live **`📲 Check / Download Built APK`** card that checks workflow status & latest APK release assets.
-- **Voice Input (`🎤 Mic`) + Voice Read-Aloud (`🔊 Listen / ⏹ Stop` + Auto-Speak):** Tap **`🔊 Listen`** on any Agent card (or toggle Auto-Speak beside the mic) to hear reports read aloud in English or Hindi (`flutter_tts`).
+- **2-Way Over-The-Air Live Sync + 1-Tap In-App APK Self-Updater:**
+  - Syncs updated 11-stage rules and remote config live from [`ota_manifest.json`](ota_manifest.json) (and `/api/ota/skills-manifest`) via the top-bar **`🔄 Sync`** button or on launch.
+  - Checks GitHub Releases `/latest` via `package_info_plus`, displays a glowing **`🚀 New Update Available (vX.X.X) — Tap to Update Now`** banner with live `0% → 100%` progress, and launches Android's native `FileProvider` APK installer directly (`REQUEST_INSTALL_PACKAGES`).
+- **Smart App Upgrader & "Before vs After" Engine:**
+  - Diagnoses UX bottlenecks, ads/paywall bloat, offline gaps & extra permissions in picked APKs/URLs, injects **5 Pro upgrades**, and posts a **"⚡ Before vs After: Why Your Upgraded App Is Better"** card right in the Agent Feed.
+- **Interactive Credential Setup Wizard & 1-Click Railway Deploy:**
+  - In-chat setup card with deep-links (`Get Free Key ↗`, `Create Token ↗`, `Get Railway Token ↗`), automatic token detection when pasted into chat (`ghp_...`, `AIza...`, `sk-...`, Railway UUID), GitHub `/user` verification, and Railway GraphQL provisioning (`🚄 Deploy to Railway`).
+- **Live `± View Diff`, `View Code` & GitHub Actions APK Tracker:**
+  - Single **`🚀 BUILD & UPGRADE APP (ALL 11 STAGES)`** CTA, inline **View Code / ± View Diff** modals on execution cards, and **`🔊 Listen` / Auto-Speak** (`flutter_tts`).
 
 ## Key Backend Endpoints
 

@@ -39,4 +39,15 @@ class AppPickerService {
     if (raw == null) return null;
     return ApkExtractedMetadata.fromMap(raw);
   }
+
+  Future<String> installApkFile(String filePath) async {
+    if (kIsWeb) {
+      throw UnsupportedError('Native APK installation is only available on Android devices.');
+    }
+    final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'installApk',
+      {'filePath': filePath},
+    );
+    return (res?['status'] ?? 'launched').toString();
+  }
 }

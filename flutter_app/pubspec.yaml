@@ -1,7 +1,7 @@
 name: replicastudio
-description: ForgePilot AI — Zero-Cost BYOK 11-Stage Autonomous Software Factory & GitHub Auto-Pusher
+description: ForgePilot AI — Autonomous App Upgrader, 11-Stage Software Factory & OTA Self-Updater
 publish_to: "none"
-version: 5.0.0+5
+version: 5.2.0+7
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -13,6 +13,7 @@ dependencies:
   shared_preferences: ^2.3.2
   speech_to_text: 7.0.0
   flutter_tts: 4.2.0
+  package_info_plus: ^8.0.2
   path_provider: 2.1.4
   share_plus: 10.1.4
   archive: ^3.6.1

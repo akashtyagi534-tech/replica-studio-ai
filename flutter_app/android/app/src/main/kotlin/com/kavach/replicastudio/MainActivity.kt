@@ -11,8 +11,10 @@ import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Base64
 import android.view.WindowManager
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -93,6 +95,49 @@ class MainActivity : FlutterActivity() {
                         } catch (e: Exception) {
                             pendingApkResult = null
                             result.error("PICKER_ERR", e.message, null)
+                        }
+                    }
+                    "installApk" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        if (filePath.isBlank()) {
+                            result.error("INVALID_ARGS", "filePath is required", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val apkFile = File(filePath)
+                            if (!apkFile.exists()) {
+                                result.error("NOT_FOUND", "APK file not found: $filePath", null)
+                                return@setMethodCallHandler
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                !packageManager.canRequestPackageInstalls()
+                            ) {
+                                val permIntent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(permIntent)
+                                result.success(mapOf("status" to "needs_permission"))
+                                return@setMethodCallHandler
+                            }
+                            val contentUri = FileProvider.getUriForFile(
+                                this,
+                                "${applicationContext.packageName}.fileprovider",
+                                apkFile
+                            )
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                                addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_ACTIVITY_NEW_TASK
+                                )
+                            }
+                            startActivity(installIntent)
+                            result.success(mapOf("status" to "launched"))
+                        } catch (e: Exception) {
+                            result.error("INSTALL_ERR", e.message, null)
                         }
                     }
                     else -> result.notImplemented()

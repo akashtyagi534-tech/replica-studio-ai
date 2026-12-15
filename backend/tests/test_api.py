@@ -36,7 +36,7 @@ class BackendEngineTestCase(unittest.TestCase):
         data = r.json()
         self.assertEqual(data["status"], "ok")
         self.assertEqual(data["service"], "ForgePilot AI")
-        self.assertEqual(data["version"], "5.0.0")
+        self.assertEqual(data["version"], "5.2.0")
         self.assertEqual(data["loaded_skills"], 11)
 
         m = self.client.get("/api/ota/skills-manifest")

@@ -126,8 +126,8 @@ class StudioDatabase:
                         upi_payee_name TEXT NOT NULL DEFAULT 'ForgePilot AI',
                         razorpay_key_id TEXT NOT NULL DEFAULT '',
                         ota_banner_text TEXT NOT NULL DEFAULT '',
-                        min_supported_version TEXT NOT NULL DEFAULT '5.0.0',
-                        latest_version TEXT NOT NULL DEFAULT '5.0.0',
+                        min_supported_version TEXT NOT NULL DEFAULT '5.2.0',
+                        latest_version TEXT NOT NULL DEFAULT '5.2.0',
                         kill_switch INTEGER NOT NULL DEFAULT 0,
                         owner_handle TEXT NOT NULL DEFAULT 'akashtyagi534-tech',
                         admin_pin TEXT NOT NULL DEFAULT 'ReplicaAdmin2026',
@@ -193,7 +193,7 @@ class StudioDatabase:
                             sandbox_free_mode, upi_id, upi_payee_name, razorpay_key_id,
                             ota_banner_text, min_supported_version, latest_version,
                             kill_switch, owner_handle, admin_pin, updated_at
-                        ) VALUES (1, 10, 50, 500, 1, ?, ?, ?, '', '5.0.0', '5.0.0', 0, 'akashtyagi534-tech', ?, ?)
+                        ) VALUES (1, 10, 50, 500, 1, ?, ?, ?, '', '5.2.0', '5.2.0', 0, 'akashtyagi534-tech', ?, ?)
                         """,
                         (
                             os.environ.get("REPLICA_OWNER_UPI", "akashtyagi534@okaxis"),
@@ -476,8 +476,8 @@ class StudioDatabase:
                         "upi_payee_name": "ForgePilot AI",
                         "razorpay_key_id": "",
                         "ota_banner_text": "",
-                        "min_supported_version": "5.0.0",
-                        "latest_version": "5.0.0",
+                        "min_supported_version": "5.2.0",
+                        "latest_version": "5.2.0",
                         "kill_switch": False,
                         "owner_handle": "akashtyagi534-tech",
                         "updated_at": utc_now(),
@@ -532,8 +532,8 @@ class StudioDatabase:
                 upi_payee = str(updates.get("upi_payee_name", current.get("upi_payee_name", "ForgePilot AI"))).strip()
                 rzp_key = str(updates.get("razorpay_key_id", current.get("razorpay_key_id", ""))).strip()
                 banner = str(updates.get("ota_banner_text", current.get("ota_banner_text", ""))).strip()
-                min_ver = str(updates.get("min_supported_version", current.get("min_supported_version", "5.0.0"))).strip()
-                latest_ver = str(updates.get("latest_version", current.get("latest_version", "5.0.0"))).strip()
+                min_ver = str(updates.get("min_supported_version", current.get("min_supported_version", "5.2.0"))).strip()
+                latest_ver = str(updates.get("latest_version", current.get("latest_version", "5.2.0"))).strip()
                 kill_sw = 1 if bool(updates.get("kill_switch", bool(current.get("kill_switch", 0)))) else 0
                 new_pin = str(updates.get("new_admin_pin") or "").strip() or current.get("admin_pin", "ReplicaAdmin2026")
                 conn.execute(

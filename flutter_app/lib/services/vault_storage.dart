@@ -14,6 +14,7 @@ class VaultStorage {
   static const _kGithubOwner = 'vault_github_owner';
   static const _kPrivateRepo = 'vault_private_repo';
   static const _kOtaConfigUrl = 'vault_ota_config_url';
+  static const _kRailwayToken = 'vault_railway_token';
   static const _kOtaManifest = 'vault_ota_manifest_json';
 
   Future<StudioVaultSettings> loadSettings() async {
@@ -31,6 +32,7 @@ class VaultStorage {
       githubOwner: prefs.getString(_kGithubOwner) ?? defaults.githubOwner,
       privateRepo: prefs.getBool(_kPrivateRepo) ?? false,
       otaConfigUrl: prefs.getString(_kOtaConfigUrl) ?? '',
+      railwayToken: prefs.getString(_kRailwayToken) ?? '',
     );
   }
 
@@ -50,6 +52,7 @@ class VaultStorage {
     );
     await prefs.setBool(_kPrivateRepo, settings.privateRepo);
     await prefs.setString(_kOtaConfigUrl, settings.otaConfigUrl.trim());
+    await prefs.setString(_kRailwayToken, settings.railwayToken.trim());
   }
 
   Future<void> saveOtaSkills(List<SkillStageSpec> skills, String version) async {

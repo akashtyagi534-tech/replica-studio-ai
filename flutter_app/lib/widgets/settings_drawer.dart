@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/studio_models.dart';
+import '../services/railway_deploy_service.dart';
 import 'glass_widgets.dart';
 
 class VaultSettingsDrawer extends StatefulWidget {
@@ -7,6 +8,7 @@ class VaultSettingsDrawer extends StatefulWidget {
   final String otaVersion;
   final Future<void> Function(StudioVaultSettings updated) onSave;
   final Future<void> Function(String backendUrl) onSyncOta;
+  final Future<void> Function()? onCheckAppUpdate;
   final VoidCallback onOpenAdminPanel;
 
   const VaultSettingsDrawer({
@@ -15,6 +17,7 @@ class VaultSettingsDrawer extends StatefulWidget {
     required this.otaVersion,
     required this.onSave,
     required this.onSyncOta,
+    this.onCheckAppUpdate,
     required this.onOpenAdminPanel,
   });
 
@@ -32,11 +35,15 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
   late final TextEditingController _ghTokenCtrl;
   late final TextEditingController _ghOwnerCtrl;
   late final TextEditingController _otaUrlCtrl;
+  late final TextEditingController _railwayCtrl;
   late String _preferredProvider;
   late bool _privateRepo;
   bool _saving = false;
   bool _syncing = false;
+  bool _checkingApk = false;
+  bool _verifyingGh = false;
   bool _obscureKeys = true;
+  String? _ghVerifyStatus;
 
   @override
   void initState() {
@@ -51,6 +58,7 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
     _ghTokenCtrl = TextEditingController(text: s.githubToken);
     _ghOwnerCtrl = TextEditingController(text: s.githubOwner);
     _otaUrlCtrl = TextEditingController(text: s.otaConfigUrl);
+    _railwayCtrl = TextEditingController(text: s.railwayToken);
     _preferredProvider = s.preferredProvider;
     _privateRepo = s.privateRepo;
   }
@@ -66,6 +74,7 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
     _ghTokenCtrl.dispose();
     _ghOwnerCtrl.dispose();
     _otaUrlCtrl.dispose();
+    _railwayCtrl.dispose();
     super.dispose();
   }
 
@@ -83,7 +92,26 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
             : _ghOwnerCtrl.text.trim(),
         privateRepo: _privateRepo,
         otaConfigUrl: _otaUrlCtrl.text.trim(),
+        railwayToken: _railwayCtrl.text.trim(),
       );
+
+  Future<void> _verifyGithubToken() async {
+    setState(() {
+      _verifyingGh = true;
+      _ghVerifyStatus = null;
+    });
+    final res = await RailwayDeployService().validateGitHubToken(_ghTokenCtrl.text);
+    if (!mounted) return;
+    setState(() {
+      _verifyingGh = false;
+      if (res.valid) {
+        _ghOwnerCtrl.text = res.login;
+        _ghVerifyStatus = 'Verified GitHub user @${res.login}';
+      } else {
+        _ghVerifyStatus = 'Verification failed (${res.error})';
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -219,6 +247,33 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                     icon: Icons.vpn_key_outlined,
                     obscure: _obscureKeys,
                   ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: StudioColors.emerald,
+                          side: BorderSide(color: StudioColors.emerald.withOpacity(0.45)),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: _verifyingGh ? null : _verifyGithubToken,
+                        icon: _verifyingGh
+                            ? const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.verified_user_outlined, size: 15),
+                        label: const Text('Verify GitHub & Fill User', style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ],
+                  ),
+                  if (_ghVerifyStatus != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      _ghVerifyStatus!,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: _ghVerifyStatus!.startsWith('Verified') ? StudioColors.emerald : StudioColors.warning,
+                      ),
+                    ),
+                  ],
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     activeColor: StudioColors.emerald,
@@ -231,14 +286,22 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                   ),
                   const SizedBox(height: 10),
                   const Text(
-                    'Optional Railway Server & OTA Config',
+                    'Railway Cloud Deploy & Live OTA Updater',
                     style: TextStyle(
-                      color: StudioColors.textMuted,
+                      color: StudioColors.cyan,
                       fontWeight: FontWeight.w700,
                       fontSize: 12,
                     ),
                   ),
                   const SizedBox(height: 8),
+                  _field(
+                    controller: _railwayCtrl,
+                    label: 'Railway API Token (Optional 1-Click Cloud)',
+                    hint: 'UUID token from railway.com/account/tokens',
+                    icon: Icons.train_outlined,
+                    obscure: _obscureKeys,
+                  ),
+                  const SizedBox(height: 10),
                   _field(
                     controller: _backendCtrl,
                     label: 'Own Railway Server URL (Optional)',
@@ -248,13 +311,13 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                   const SizedBox(height: 10),
                   _field(
                     controller: _otaUrlCtrl,
-                    label: 'OTA Config JSON URL (Optional)',
-                    hint: 'https://raw.githubusercontent.com/...',
+                    label: 'OTA Manifest JSON URL (Optional)',
+                    hint: 'Defaults to GitHub ota_manifest.json',
                     icon: Icons.cloud_sync_outlined,
                   ),
                   const SizedBox(height: 10),
                   OutlinedButton.icon(
-                    onPressed: _syncing || _backendCtrl.text.trim().isEmpty
+                    onPressed: _syncing
                         ? null
                         : () async {
                             setState(() => _syncing = true);
@@ -271,8 +334,35 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.sync_rounded, size: 18),
-                    label: Text('Sync 11 OTA Skills (v${widget.otaVersion})'),
+                    label: Text('🔄 Sync Latest Skills & Config (v${widget.otaVersion})'),
                   ),
+                  if (widget.onCheckAppUpdate != null) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: StudioColors.emerald,
+                        side: BorderSide(color: StudioColors.emerald.withOpacity(0.5)),
+                      ),
+                      onPressed: _checkingApk
+                          ? null
+                          : () async {
+                              setState(() => _checkingApk = true);
+                              try {
+                                await widget.onCheckAppUpdate!();
+                              } finally {
+                                if (mounted) setState(() => _checkingApk = false);
+                              }
+                            },
+                      icon: _checkingApk
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.system_update_rounded, size: 18),
+                      label: const Text('🚀 Check App APK Update (OTA)'),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(

@@ -10,6 +10,7 @@ class StudioVaultSettings {
   final String githubOwner;
   final bool privateRepo;
   final String otaConfigUrl;
+  final String railwayToken;
 
   const StudioVaultSettings({
     required this.backendUrl,
@@ -23,6 +24,7 @@ class StudioVaultSettings {
     required this.githubOwner,
     required this.privateRepo,
     required this.otaConfigUrl,
+    this.railwayToken = '',
   });
 
   factory StudioVaultSettings.defaults() => const StudioVaultSettings(
@@ -37,6 +39,7 @@ class StudioVaultSettings {
         githubOwner: 'akashtyagi534-tech',
         privateRepo: false,
         otaConfigUrl: '',
+        railwayToken: '',
       );
 
   StudioVaultSettings copyWith({
@@ -51,6 +54,7 @@ class StudioVaultSettings {
     String? githubOwner,
     bool? privateRepo,
     String? otaConfigUrl,
+    String? railwayToken,
   }) {
     return StudioVaultSettings(
       backendUrl: backendUrl ?? this.backendUrl,
@@ -64,6 +68,7 @@ class StudioVaultSettings {
       githubOwner: githubOwner ?? this.githubOwner,
       privateRepo: privateRepo ?? this.privateRepo,
       otaConfigUrl: otaConfigUrl ?? this.otaConfigUrl,
+      railwayToken: railwayToken ?? this.railwayToken,
     );
   }
 
@@ -119,8 +124,8 @@ class RemotePublicConfig {
         upiPayeeName: 'ForgePilot AI',
         razorpayKeyId: '',
         otaBannerText: '',
-        minSupportedVersion: '5.0.0',
-        latestVersion: '5.0.0',
+        minSupportedVersion: '5.2.0',
+        latestVersion: '5.2.0',
         killSwitch: false,
         ownerHandle: 'akashtyagi534-tech',
       );
@@ -136,8 +141,8 @@ class RemotePublicConfig {
       upiPayeeName: rawPayee.isEmpty || rawPayee == 'Replica Studio AI Pro' ? 'ForgePilot AI' : rawPayee,
       razorpayKeyId: (json['razorpay_key_id'] ?? '').toString(),
       otaBannerText: (json['ota_banner_text'] ?? '').toString(),
-      minSupportedVersion: (json['min_supported_version'] ?? '5.0.0').toString(),
-      latestVersion: (json['latest_version'] ?? '5.0.0').toString(),
+      minSupportedVersion: (json['min_supported_version'] ?? '5.2.0').toString(),
+      latestVersion: (json['latest_version'] ?? '5.2.0').toString(),
       killSwitch: json['kill_switch'] == true,
       ownerHandle: (json['owner_handle'] ?? 'akashtyagi534-tech').toString(),
     );
@@ -278,6 +283,30 @@ class InstalledAppInfo {
       );
 }
 
+class AppReleaseUpdateInfo {
+  final String tagName;
+  final String version;
+  final String releaseNotes;
+  final String apkUrl;
+  final String apkName;
+  final int apkSizeBytes;
+  final String htmlUrl;
+
+  const AppReleaseUpdateInfo({
+    required this.tagName,
+    required this.version,
+    required this.releaseNotes,
+    required this.apkUrl,
+    required this.apkName,
+    required this.apkSizeBytes,
+    required this.htmlUrl,
+  });
+
+  String get sizeMbLabel => apkSizeBytes > 0
+      ? '${(apkSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB'
+      : 'APK';
+}
+
 enum AgentFeedKind { user, toolStep, assistant, warning }
 
 class AgentFeedItem {
@@ -290,8 +319,11 @@ class AgentFeedItem {
   final String status; // running | done | warning | error
   final int durationMs;
   final bool expanded;
-  final String actionType; // none | open_settings | github_tracker
+  final String actionType; // none | open_settings | github_tracker | credential_wizard | before_after
   final Map<String, String> actionData;
+  final String diffFilePath;
+  final String previousContent;
+  final String newContent;
 
   const AgentFeedItem({
     required this.id,
@@ -305,6 +337,9 @@ class AgentFeedItem {
     this.expanded = false,
     this.actionType = 'none',
     this.actionData = const {},
+    this.diffFilePath = '',
+    this.previousContent = '',
+    this.newContent = '',
   });
 
   AgentFeedItem copyWith({
@@ -317,6 +352,9 @@ class AgentFeedItem {
     bool? expanded,
     String? actionType,
     Map<String, String>? actionData,
+    String? diffFilePath,
+    String? previousContent,
+    String? newContent,
   }) =>
       AgentFeedItem(
         id: id,
@@ -330,6 +368,9 @@ class AgentFeedItem {
         expanded: expanded ?? this.expanded,
         actionType: actionType ?? this.actionType,
         actionData: actionData ?? this.actionData,
+        diffFilePath: diffFilePath ?? this.diffFilePath,
+        previousContent: previousContent ?? this.previousContent,
+        newContent: newContent ?? this.newContent,
       );
 }
 

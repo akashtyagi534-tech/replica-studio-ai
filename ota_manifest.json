@@ -1,0 +1,156 @@
+{
+  "manifest_version": "5.2.0",
+  "service": "ForgePilot AI",
+  "source_repository": "https://github.com/Jakeschincariol/replica-skill",
+  "upgrade_pillars": [
+    "Clean Dark Glassmorphism UI",
+    "Offline-First Instant Cache & Zero-Lag Speed",
+    "Smart 1-Tap Workflow Automation",
+    "Privacy-First Permission Minimization & Zero Ads/Bloat",
+    "Transparent Flat / Free Access Without Paywall Friction"
+  ],
+  "config": {
+    "build_price_inr": 10,
+    "free_trial_builds": 50,
+    "initial_balance_inr": 500,
+    "sandbox_free_mode": true,
+    "upi_id": "akashtyagi534@okaxis",
+    "upi_payee_name": "ForgePilot AI",
+    "razorpay_key_id": "",
+    "ota_banner_text": "",
+    "min_supported_version": "5.2.0",
+    "latest_version": "5.2.0",
+    "kill_switch": false,
+    "owner_handle": "akashtyagi534-tech"
+  },
+  "skills": [
+    {
+      "number": 1,
+      "key": "recon",
+      "title": "1. Recon",
+      "short_label": "Recon",
+      "description": "Clean-room reverse engineering of screens, flows, UX bottlenecks, data model & weighted feature matrix.",
+      "rules": [
+        "Public sources & APK metadata only; never copy proprietary assets.",
+        "Assign stable screen IDs (S01..SNN) and flow IDs (F01..FNN) with click counts.",
+        "Diagnose original app pain points, ad/paywall bloat, and permission over-reach."
+      ],
+      "artifacts": ["replica/recon.md", "replica/features.csv"]
+    },
+    {
+      "number": 2,
+      "key": "architect",
+      "title": "2. Architect",
+      "short_label": "Architect",
+      "description": "Selects boring managed stack, normalized SQL schema with constraints/RLS & flow-mapped API routes.",
+      "rules": [
+        "UUID primary keys, UTC timestamps, explicit foreign keys & clean REST routes.",
+        "Order work: Vertical Slice -> Must-haves -> Should-haves -> Pro Upgrades."
+      ],
+      "artifacts": ["replica/architecture.md", "replica/schema.sql"]
+    },
+    {
+      "number": 3,
+      "key": "design",
+      "title": "3. Design",
+      "short_label": "Design",
+      "description": "Dark glassmorphism design tokens, accessible typography & WCAG 2.2 AA verified contrast.",
+      "rules": [
+        "Pass WCAG AA contrast (4.5:1 body, 3:1 UI).",
+        "Use open icons, semantic roles, and zero target trade-dress."
+      ],
+      "artifacts": ["replica/design/tokens.json", "replica/design/tokens.css", "replica/design/components.md"]
+    },
+    {
+      "number": 4,
+      "key": "build",
+      "title": "4. Build",
+      "short_label": "Build",
+      "description": "Builds clean-room runnable UI screens, offline-first cache & interactive live WebView app.",
+      "rules": [
+        "Every line written fresh with 5 Pro upgrades baked directly into the UI.",
+        "Cover empty, loading, filled, error, and responsive mobile states."
+      ],
+      "artifacts": ["web/index.html", "web/styles.css", "web/app.js", "replica/build-log.md"]
+    },
+    {
+      "number": 5,
+      "key": "backend",
+      "title": "5. Backend",
+      "short_label": "Backend",
+      "description": "FastAPI/DB server routes, auth isolation, idempotent webhooks & .env.example security.",
+      "rules": [
+        "Secrets via env vars only; validate inputs and scope every query to owner."
+      ],
+      "artifacts": ["backend/main.py", "backend/requirements.txt", "backend/.env.example", "replica/backend.md"]
+    },
+    {
+      "number": 6,
+      "key": "test",
+      "title": "6. Test",
+      "short_label": "Test",
+      "description": "Generates F01-H/E/N test matrix, Playwright e2e spec & S1-S4 bug tracker.",
+      "rules": [
+        "Cover happy paths, empty states, 390px mobile viewport & API negative cases."
+      ],
+      "artifacts": ["replica/test-plan.md", "e2e/core_flow.spec.ts", "replica/bugs.md"]
+    },
+    {
+      "number": 7,
+      "key": "diff",
+      "title": "7. Diff",
+      "short_label": "Diff",
+      "description": "Weighted feature parity audit + click-count speedup diff proving improvements over original.",
+      "rules": [
+        "Score parity cleanly from replica/features.csv.",
+        "Measure Before vs After click reduction & latency improvement."
+      ],
+      "artifacts": ["replica/parity.md"]
+    },
+    {
+      "number": 8,
+      "key": "entrepreneur",
+      "title": "8. Entrepreneur",
+      "short_label": "Entrepreneur",
+      "description": "Diagnoses UX pain points, injects 5 Pro upgrades & generates Before vs After superiority comparison.",
+      "rules": [
+        "Identify bloated flows, paywall friction, missing offline support & privacy gaps.",
+        "Inject 5 high-impact Pro upgrades and generate structured Before vs After comparison."
+      ],
+      "artifacts": ["replica/fixes.md"]
+    },
+    {
+      "number": 9,
+      "key": "brand",
+      "title": "9. Brand",
+      "short_label": "Brand",
+      "description": "Distinct clean-room rebrand, fresh palette & 0-hit brand sweep across generated codebase.",
+      "rules": [
+        "Verify distinct non-confusing brand identity and 0 target leftovers in brand sweep."
+      ],
+      "artifacts": ["replica/brand.md", "replica/brand.json"]
+    },
+    {
+      "number": 10,
+      "key": "launch",
+      "title": "10. Launch",
+      "short_label": "Launch",
+      "description": "Angle-first landing page, flat pricing & store-linted Play/App Store metadata.",
+      "rules": [
+        "Lead with Before vs After Pro upgrades in hero & store listing."
+      ],
+      "artifacts": ["replica/launch/landing.md", "replica/launch/pricing.md", "replica/launch/listing.json", "landing/index.html"]
+    },
+    {
+      "number": 11,
+      "key": "deploy",
+      "title": "11. Deploy",
+      "short_label": "Deploy",
+      "description": "Final preflight gate (parity, contrast, sweep, listing lint), CI/Dockerfile & DNS checklist.",
+      "rules": [
+        "All preflight gates green with production CI workflow / Dockerfile ready."
+      ],
+      "artifacts": ["replica/deploy.md", "Dockerfile", "README.md"]
+    }
+  ]
+}

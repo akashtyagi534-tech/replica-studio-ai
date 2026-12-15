@@ -10,6 +10,8 @@ import 'models/studio_models.dart';
 import 'services/api_client.dart';
 import 'services/app_picker_service.dart';
 import 'services/direct_studio_engine.dart';
+import 'services/ota_updater_service.dart';
+import 'services/railway_deploy_service.dart';
 import 'services/tts_service.dart';
 import 'services/vault_storage.dart';
 import 'services/wallet_service.dart';
@@ -67,6 +69,8 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   final _directEngine = DirectStudioEngine();
   final _walletService = WalletService();
   final _appPickerService = AppPickerService();
+  final _otaUpdater = OtaUpdaterService();
+  final _railwayDeploy = RailwayDeployService();
   final _targetCtrl = TextEditingController();
   final _repoCtrl = TextEditingController(text: 'pulse-craft-app');
   final _chatCtrl = TextEditingController();
@@ -88,7 +92,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   );
 
   List<SkillStageSpec> _skills = kDefault11Stages;
-  String _otaVersion = '5.0.0';
+  String _otaVersion = '5.2.0';
+  AppReleaseUpdateInfo? _pendingApkUpdate;
+  bool _downloadingUpdate = false;
+  double _updateDownloadProgress = 0.0;
+  String _updateProgressLabel = '';
 
   String? _projectId;
   String _selectedPlatform = 'web_fullstack';
@@ -151,6 +159,8 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
     _loadInstalledAppsQuickStrip();
     await _refreshHealthAndConfig();
+    _syncOtaSkills(_settings.backendUrl, silent: true);
+    _checkForApkUpdate(silent: true);
   }
 
   Future<void> _loadInstalledAppsQuickStrip() async {
@@ -192,18 +202,81 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
   }
 
-  Future<void> _syncOtaSkills(String backendUrl) async {
+  Future<void> _syncOtaSkills(String backendUrl, {bool silent = false}) async {
     try {
-      final res = await _api.fetchOtaManifest(backendUrl);
-      await _vault.saveOtaSkills(res.skills, res.version);
-      if (!mounted) return;
+      final res = await _otaUpdater.syncLiveSkillsAndConfig(
+        backendUrl: backendUrl,
+        customOtaUrl: _settings.otaConfigUrl,
+        vaultStorage: _vault,
+        walletService: _walletService,
+      );
+      if (res == null || !mounted) {
+        if (!silent) _toast('Could not reach OTA manifest right now.', isError: true);
+        return;
+      }
       setState(() {
         _skills = res.skills;
         _otaVersion = res.version;
+        if (res.config != null) _remoteConfig = res.config!;
       });
-      _toast('Synced ${res.skills.length} OTA skill workflows (v${res.version})');
+      if (!silent) {
+        _toast('Synced ${res.skills.length} live skills (v${res.version} via ${res.source})');
+      }
     } catch (e) {
-      _toast('OTA sync failed: $e', isError: true);
+      if (!silent) _toast('OTA sync failed: $e', isError: true);
+    }
+  }
+
+  Future<void> _checkForApkUpdate({bool silent = false}) async {
+    try {
+      final update = await _otaUpdater.checkForApkUpdate();
+      if (!mounted) return;
+      setState(() => _pendingApkUpdate = update);
+      if (!silent) {
+        if (update != null) {
+          _toast('New release ${update.tagName} (${update.sizeMbLabel}) available!');
+        } else {
+          _toast('ForgePilot AI is already on the latest release.');
+        }
+      }
+    } catch (e) {
+      if (!silent) _toast('Update check failed: $e', isError: true);
+    }
+  }
+
+  Future<void> _startInAppApkUpdate() async {
+    final release = _pendingApkUpdate;
+    if (release == null || _downloadingUpdate) return;
+    setState(() {
+      _downloadingUpdate = true;
+      _updateDownloadProgress = 0.02;
+      _updateProgressLabel = 'Starting ${release.tagName} download...';
+    });
+    try {
+      final status = await _otaUpdater.downloadAndInstallUpdate(
+        release,
+        onProgress: (p, label) {
+          if (!mounted) return;
+          setState(() {
+            _updateDownloadProgress = p;
+            _updateProgressLabel = label;
+          });
+        },
+      );
+      if (!mounted) return;
+      if (status == 'needs_permission') {
+        _toast('Enable "Allow from this source" in Android Settings, then tap Update Now again.');
+      } else {
+        _toast('Installer opened for ${release.tagName}!');
+      }
+    } catch (e) {
+      _toast('Self-update failed: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _downloadingUpdate = false;
+        });
+      }
     }
   }
 
@@ -467,6 +540,9 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             final prov = (s['provider_used'] ?? 'railway').toString();
             final dur = (s['duration_ms'] as num?)?.toInt() ?? 0;
             finalProvider = prov;
+            final stageDiffPath = numStage == 4
+                ? 'web/index.html'
+                : (numStage == 5 ? 'backend/main.py' : (numStage == 8 ? 'replica/fixes.md' : ''));
             _appendOrUpdateFeedItem(
               AgentFeedItem(
                 id: 'stage_${runTag}_$numStage',
@@ -477,6 +553,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                 provider: prov,
                 status: 'done',
                 durationMs: dur,
+                diffFilePath: stageDiffPath,
               ),
             );
           }
@@ -496,6 +573,9 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             if (!mounted) return;
             finalProvider = result.providerUsed;
             final warn = (audits['sweep'] is Map && (audits['sweep'] as Map)['clean'] == false);
+            final stageDiffPath = stageNum == 4
+                ? 'web/index.html'
+                : (stageNum == 5 ? 'backend/main.py' : (stageNum == 8 ? 'replica/fixes.md' : ''));
             setState(() {
               _files = files;
               _agentCompletedCount = stageNum;
@@ -511,6 +591,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                   provider: result.providerUsed,
                   status: warn ? 'warning' : 'done',
                   durationMs: result.durationMs,
+                  diffFilePath: stageDiffPath,
                 ),
               );
               if (stageNum == 4 || stageNum == 10 || stageNum == 11) {
@@ -531,6 +612,16 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       final usedRealAi = finalProvider != 'on_device_synthesizer' && finalProvider != 'local_pro_engine';
       _usedRealAiInCurrentProject = usedRealAi;
 
+      final fixesFile = _files.where((f) => f.path == 'replica/fixes.md').toList();
+      final beforeAfterMd = fixesFile.isNotEmpty
+          ? fixesFile.first.content
+          : '# ⚡ Before vs After: Why Your Upgraded App Is Better\n\n'
+              '- **Cleaner Dark Glassmorphism UI** (WCAG AA contrast)\n'
+              '- **Offline-First Local Cache** (zero spinner lag)\n'
+              '- **Smart 1-Tap Automation** & 1-click export\n'
+              '- **Privacy-Minimal & Zero Ads/Bloat**\n'
+              '- **Flat / Free Core Workflow** (removed paywall friction)';
+
       final fileListMd = _files.take(12).map((f) => '- `${f.path}`').join('\n');
       final extraFilesNote = _files.length > 12 ? '\n- ...and ${_files.length - 12} more files' : '';
       final missingAi = _settings.configuredKeyCount == 0 || !usedRealAi;
@@ -549,7 +640,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       final reportMd = StringBuffer()
         ..writeln('### 📋 Execution Changelog — `${_repoCtrl.text.trim()}`')
         ..writeln('- **Engine Used:** `$finalProvider` (Stages `1/11` → `11/11`)')
-        ..writeln('- **Wallet Deducted:** `₹0` (Smart Guard: Templates & builds never deduct; only real-AI GitHub push bills when Sandbox Mode is OFF)')
+        ..writeln('- **Wallet Deducted:** `₹0` (Smart Guard: Templates & builds stay ₹0; Sandbox Mode keeps pushes free too)')
         ..writeln('')
         ..writeln('**Files Created (${_files.length}):**')
         ..writeln('$fileListMd$extraFilesNote')
@@ -564,6 +655,18 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       setState(() {
         _appendOrUpdateFeedItem(
           AgentFeedItem(
+            id: 'compare_$runTag',
+            kind: AgentFeedKind.assistant,
+            title: '⚡ Before vs After: Why Your Upgraded App Is Better',
+            provider: 'entrepreneur_diff',
+            markdown: beforeAfterMd,
+            expanded: true,
+            actionType: 'before_after',
+            diffFilePath: fixesFile.isNotEmpty ? 'replica/fixes.md' : '',
+          ),
+        );
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
             id: replyId,
             kind: AgentFeedKind.assistant,
             title: 'ForgePilot Build Report (${_files.length} files)',
@@ -573,6 +676,17 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             actionType: (missingAi || missingGh) ? 'open_settings' : 'none',
           ),
         );
+        if (missingAi || missingGh) {
+          _appendOrUpdateFeedItem(
+            AgentFeedItem(
+              id: 'cred_wizard_$runTag',
+              kind: AgentFeedKind.assistant,
+              title: 'Quick Credentials Setup',
+              actionType: 'credential_wizard',
+              expanded: true,
+            ),
+          );
+        }
       });
       if (_autoSpeak) {
         VoiceReadAloudService.instance.speak(replyId, reportMd.toString());
@@ -599,11 +713,94 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   String _shortStageName(String raw) => raw.replaceFirst(RegExp(r'^\d+\.\s*'), '');
 
+  Future<bool> _handleInlineCredentialPaste(String msg) async {
+    final detected = _railwayDeploy.detectTokensInMessage(msg);
+    if (!detected.anyDetected) return false;
+
+    final savedLabels = <String>[];
+    var nextSettings = _settings;
+
+    if (detected.geminiKey != null) {
+      nextSettings = nextSettings.copyWith(geminiKey: detected.geminiKey);
+      savedLabels.add('Gemini API Key');
+    }
+    if (detected.deepseekKey != null) {
+      nextSettings = nextSettings.copyWith(deepseekKey: detected.deepseekKey);
+      savedLabels.add('DeepSeek API Key');
+    }
+    if (detected.anthropicKey != null) {
+      nextSettings = nextSettings.copyWith(anthropicKey: detected.anthropicKey);
+      savedLabels.add('Anthropic Claude Key');
+    }
+    if (detected.openaiKey != null) {
+      nextSettings = nextSettings.copyWith(openaiKey: detected.openaiKey);
+      savedLabels.add('OpenAI Key');
+    }
+    if (detected.groqKey != null) {
+      nextSettings = nextSettings.copyWith(groqKey: detected.groqKey);
+      savedLabels.add('Groq Key');
+    }
+    if (detected.railwayToken != null) {
+      nextSettings = nextSettings.copyWith(railwayToken: detected.railwayToken);
+      savedLabels.add('Railway Token');
+    }
+
+    var ghStatusNote = '';
+    if (detected.githubToken != null) {
+      final check = await _railwayDeploy.validateGitHubToken(detected.githubToken!);
+      nextSettings = nextSettings.copyWith(
+        githubToken: detected.githubToken,
+        githubOwner: check.valid && check.login.isNotEmpty ? check.login : nextSettings.githubOwner,
+      );
+      if (check.valid) {
+        savedLabels.add('GitHub Token (@${check.login})');
+        ghStatusNote = '\n- Verified GitHub user via `GET /user`: **@${check.login}**';
+      } else {
+        savedLabels.add('GitHub Token (unverified: ${check.error})');
+      }
+    }
+
+    await _vault.saveSettings(nextSettings);
+    if (!mounted) return true;
+    final turnId = DateTime.now().millisecondsSinceEpoch;
+    final confirmMd = '### 🔐 Credentials Saved Automatically\n'
+        '- Saved: ${savedLabels.map((e) => '**$e**').join(', ')}$ghStatusNote\n\n'
+        'You can now run **🚀 BUILD & UPGRADE APP** or push directly to GitHub!';
+    setState(() {
+      _settings = nextSettings;
+      _tabController.animateTo(0);
+      _appendOrUpdateFeedItem(
+        AgentFeedItem(
+          id: 'tok_u_$turnId',
+          kind: AgentFeedKind.user,
+          title: '🔐 Saved pasted token(s)',
+        ),
+      );
+      _appendOrUpdateFeedItem(
+        AgentFeedItem(
+          id: 'tok_a_$turnId',
+          kind: AgentFeedKind.assistant,
+          title: 'ForgePilot Vault Updated',
+          provider: 'vault_wizard',
+          markdown: confirmMd,
+          expanded: true,
+        ),
+      );
+    });
+    await _refreshHealthAndConfig();
+    return true;
+  }
+
   Future<void> _sendBottomChatMessage([String? presetMessage]) async {
     final msg = (presetMessage ?? _chatCtrl.text).trim();
     if (msg.isEmpty || _runningAll || _chatSending) return;
 
     if (presetMessage == null) _chatCtrl.clear();
+
+    // Auto-detect pasted API / GitHub / Railway tokens in chat input
+    if (await _handleInlineCredentialPaste(msg)) {
+      return;
+    }
 
     // If no project exists yet, treat bottom message as a brand-new 11-stage app build prompt!
     if (_files.isEmpty) {
@@ -614,6 +811,8 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
 
     final turnId = DateTime.now().millisecondsSinceEpoch;
+    final beforeFilesMap = <String, String>{for (final f in _files) f.path: f.content};
+
     setState(() {
       _chatSending = true;
       _tabController.animateTo(0);
@@ -677,6 +876,20 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         _files = res.updatedFiles;
       }
 
+      // Compute primary file diff for View Code / ± View Diff
+      var primaryDiffPath = '';
+      var prevContent = '';
+      var newContent = '';
+      for (final f in _files) {
+        final oldC = beforeFilesMap[f.path];
+        if (oldC == null || oldC != f.content) {
+          primaryDiffPath = f.path;
+          prevContent = oldC ?? '';
+          newContent = f.content;
+          break;
+        }
+      }
+
       final missingAi = provider == 'on_device_synthesizer' ||
           provider == 'local_pro_engine' ||
           _settings.configuredKeyCount == 0;
@@ -711,6 +924,9 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             provider: provider,
             status: 'done',
             durationMs: durationMs,
+            diffFilePath: primaryDiffPath,
+            previousContent: prevContent,
+            newContent: newContent,
           ),
         );
         _appendOrUpdateFeedItem(
@@ -722,6 +938,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             markdown: detailedReply.toString(),
             expanded: true,
             actionType: missingAi ? 'open_settings' : 'none',
+            diffFilePath: primaryDiffPath,
           ),
         );
       });
@@ -744,6 +961,43 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       }
     } finally {
       if (mounted) setState(() => _chatSending = false);
+    }
+  }
+
+  Future<void> _deployBackendToRailway(String owner, String repo) async {
+    if (_settings.railwayToken.trim().isEmpty) {
+      _toast('Add your Railway API Token in Vault (or paste UUID token in chat) first.', isError: true);
+      _scaffoldKey.currentState?.openEndDrawer();
+      return;
+    }
+    try {
+      final res = await _railwayDeploy.deployToRailway(
+        railwayToken: _settings.railwayToken,
+        githubOwner: owner,
+        repoName: repo,
+      );
+      if (!mounted) return;
+      final id = 'railway_${DateTime.now().millisecondsSinceEpoch}';
+      final md = '### 🚄 Railway Deployment Provisioned\n'
+          '- **Message:** ${res.message}\n'
+          '- **Project ID:** `${res.projectId}`\n'
+          '- **Dashboard:** ${res.projectUrl}';
+      setState(() {
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: id,
+            kind: AgentFeedKind.assistant,
+            title: 'Railway Cloud Deployment Ready',
+            provider: 'railway_gql',
+            markdown: md,
+            expanded: true,
+          ),
+        );
+      });
+      _toast('Railway project created!');
+      await _openExternalUrl(res.projectUrl);
+    } catch (e) {
+      _toast('Railway deploy failed: $e', isError: true);
     }
   }
 
@@ -1037,7 +1291,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 <body style="margin:0;background:#0b1020;color:#94a3b8;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:24px;">
   <div>
     <h2 style="color:#10b981;margin-bottom:8px;">ForgePilot AI Live Preview</h2>
-    <p>Tap BUILD & CLONE APP (ALL 11 STAGES) or pick an installed app to preview your interactive app here.</p>
+    <p>Tap BUILD & UPGRADE APP (ALL 11 STAGES) or pick an installed app to preview your interactive upgraded app here.</p>
   </div>
 </body>
 </html>
@@ -1062,6 +1316,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         initialSettings: _settings,
         otaVersion: _otaVersion,
         onSyncOta: _syncOtaSkills,
+        onCheckAppUpdate: () => _checkForApkUpdate(),
         onOpenAdminPanel: _openAdminPanel,
         onSave: (updated) async {
           await _vault.saveSettings(updated);
@@ -1083,6 +1338,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           child: Column(
             children: [
               _buildTopHeader(),
+              if (_pendingApkUpdate != null) _buildApkUpdateBanner(),
               _buildWalletAndAdminStrip(),
               if (_remoteConfig.otaBannerText.trim().isNotEmpty) _buildOtaBanner(),
               Expanded(
@@ -1109,6 +1365,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                       children: [
                         AgentFeedWorkspace(
                           feedItems: _agentFeed,
+                          vaultSettings: _settings,
                           isRunning: _runningAll,
                           completedStages: _agentCompletedCount,
                           totalStages: _skills.length,
@@ -1129,11 +1386,16 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                           },
                           onOpenSettings: () => _scaffoldKey.currentState?.openEndDrawer(),
                           onOpenUrl: _openExternalUrl,
+                          onViewFile: (path) {
+                            setState(() => _selectedFilePath = path);
+                            _tabController.animateTo(1);
+                          },
                           onRefreshGithubBuild: (owner, repo) => _directEngine.fetchGitHubBuildStatus(
                             owner: owner,
                             repo: repo,
                             token: _settings.githubToken,
                           ),
+                          onDeployRailway: _deployBackendToRailway,
                         ),
                         CodeTreeEditorWorkspace(
                           files: _files,
@@ -1188,7 +1450,17 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               ),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
+          IconButton(
+            tooltip: '🔄 Sync Latest Skills & OTA',
+            style: IconButton.styleFrom(
+              backgroundColor: StudioColors.glassSurface,
+              side: BorderSide(color: Colors.white.withOpacity(0.12)),
+            ),
+            onPressed: () => _syncOtaSkills(_settings.backendUrl),
+            icon: const Icon(Icons.sync_rounded, color: StudioColors.emerald, size: 19),
+          ),
+          const SizedBox(width: 4),
           IconButton(
             tooltip: 'Settings & BYOK Vault',
             style: IconButton.styleFrom(
@@ -1199,6 +1471,92 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             icon: const Icon(Icons.settings_rounded, color: StudioColors.cyan, size: 20),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildApkUpdateBanner() {
+    final u = _pendingApkUpdate!;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Container(
+        padding: const EdgeInsets.all(11),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              StudioColors.emerald.withOpacity(0.22),
+              StudioColors.cyan.withOpacity(0.18),
+            ],
+          ),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: StudioColors.emerald.withOpacity(0.75)),
+          boxShadow: [
+            BoxShadow(
+              color: StudioColors.emerald.withOpacity(0.22),
+              blurRadius: 14,
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.system_update_rounded, color: StudioColors.emerald, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '🚀 New Update Available (${u.tagName}) — Tap to Update Now',
+                    style: const TextStyle(
+                      color: StudioColors.textPrimary,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: StudioColors.emerald,
+                    foregroundColor: const Color(0xFF042F2E),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: _downloadingUpdate ? null : _startInAppApkUpdate,
+                  child: Text(
+                    _downloadingUpdate ? '${(_updateDownloadProgress * 100).round()}%' : 'Update Now',
+                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 11.5),
+                  ),
+                ),
+              ],
+            ),
+            if (!_downloadingUpdate && u.releaseNotes.trim().isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                u.releaseNotes.replaceAll('\n', ' ').trim(),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: StudioColors.textMuted, fontSize: 11),
+              ),
+            ],
+            if (_downloadingUpdate) ...[
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: _updateDownloadProgress,
+                  minHeight: 6,
+                  color: StudioColors.emerald,
+                  backgroundColor: Colors.white12,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                _updateProgressLabel,
+                style: const TextStyle(color: Color(0xFF6EE7B7), fontSize: 11),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -1575,7 +1933,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                 child: Text(
                   _runningAll
                       ? 'AUTONOMOUS AGENT RUNNING ($_agentCompletedCount/11)...'
-                      : '🚀 BUILD & CLONE APP (ALL 11 STAGES)',
+                      : '🚀 BUILD & UPGRADE APP (ALL 11 STAGES)',
                   textAlign: TextAlign.center,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),

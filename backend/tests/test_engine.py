@@ -138,6 +138,10 @@ class CoreEngineTests(unittest.TestCase):
         self.assertTrue(last_audits["listing"]["passed"])
         self.assertGreaterEqual(last_audits["parity"]["feature_score"], 80.0)
 
+        fixes_file = next(f for f in files if f["path"] == "replica/fixes.md")
+        self.assertIn("Before vs After", fixes_file["content"])
+        self.assertIn("5 Injected ForgePilot Pro Upgrades", fixes_file["content"])
+
     def test_ci_injection_and_pro_tools(self) -> None:
         prep = prepare_files_with_ci(
             [{"path": "flutter_app/lib/main.dart", "content": "void main() {}"}]
