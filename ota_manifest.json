@@ -1,5 +1,5 @@
 {
-  "manifest_version": "5.2.1",
+  "manifest_version": "5.4.0",
   "service": "ForgePilot AI",
   "source_repository": "https://github.com/Jakeschincariol/replica-skill",
   "upgrade_pillars": [
@@ -18,8 +18,8 @@
     "upi_payee_name": "ForgePilot AI",
     "razorpay_key_id": "",
     "ota_banner_text": "",
-    "min_supported_version": "5.2.1",
-    "latest_version": "5.2.1",
+    "min_supported_version": "5.4.0",
+    "latest_version": "5.4.0",
     "kill_switch": false,
     "owner_handle": "akashtyagi534-tech",
     "default_backend_url": "",

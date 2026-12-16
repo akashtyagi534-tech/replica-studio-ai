@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/studio_models.dart';
@@ -60,6 +61,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
   final Map<String, Map<String, String>> _ghTrackerState = {};
   final Set<String> _refreshingIds = {};
   bool _deployingRailway = false;
+  Timer? _elapsedTicker;
 
   // Direct manual setup card state
   late final TextEditingController _ghOwnerCtrl;
@@ -127,10 +129,30 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
         }
       });
     }
+    _syncElapsedTicker();
+  }
+
+  void _syncElapsedTicker() {
+    final hasActiveBuild = widget.feedItems.any((item) {
+      if (item.actionType != 'github_tracker') return false;
+      final live = _ghTrackerState[item.id];
+      final status = (live?['status'] ?? item.actionData['status'] ?? 'queued').toLowerCase();
+      final apkName = live?['apk_name'] ?? item.actionData['apk_name'] ?? '';
+      return apkName.isEmpty && status != 'completed';
+    });
+    if (hasActiveBuild && _elapsedTicker == null) {
+      _elapsedTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else if (!hasActiveBuild && _elapsedTicker != null) {
+      _elapsedTicker?.cancel();
+      _elapsedTicker = null;
+    }
   }
 
   @override
   void dispose() {
+    _elapsedTicker?.cancel();
     _scrollCtrl.dispose();
     _ghOwnerCtrl.dispose();
     _defaultRepoCtrl.dispose();
@@ -152,7 +174,10 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
     try {
       final res = await fetcher(owner, repo);
       if (!mounted) return;
-      setState(() => _ghTrackerState[item.id] = res);
+      setState(() {
+        _ghTrackerState[item.id] = res;
+        _syncElapsedTicker();
+      });
     } finally {
       if (mounted) setState(() => _refreshingIds.remove(item.id));
     }
@@ -294,13 +319,14 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
   }
 
   Widget _buildWorkingTelemetryBar(int toolCount) {
-    final activeStage = widget.completedStages.clamp(0, widget.totalStages);
+    final thoughtCount =
+        widget.feedItems.where((e) => e.kind == AgentFeedKind.thought).length;
     final statusWord = widget.isRunning ? 'Working' : (toolCount > 0 ? 'Completed' : 'Ready');
-    final phaseText = widget.isRunning
-        ? (widget.activeStatusLabel.isNotEmpty
-            ? widget.activeStatusLabel
-            : 'Stage $activeStage/${widget.totalStages}')
-        : 'Stage $activeStage/${widget.totalStages} ready';
+    final phaseText = widget.activeStatusLabel.isNotEmpty
+        ? widget.activeStatusLabel
+        : (widget.isRunning
+            ? 'Generating real code & APK workflow...'
+            : 'Antigravity Engine ready');
 
     return InkWell(
       borderRadius: BorderRadius.circular(12),
@@ -345,7 +371,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                '$toolCount tool calls • 2 thoughts • Active Phase: $phaseText',
+                '$toolCount tool calls • $thoughtCount thought(s) • $phaseText',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -788,6 +814,100 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
       );
     }
 
+    if (item.kind == AgentFeedKind.thought) {
+      final isThinking = item.status == 'running';
+      final bodyText = item.markdown.trim().isNotEmpty
+          ? item.markdown.trim()
+          : (item.subtitle.trim().isNotEmpty ? item.subtitle.trim() : 'Analyzing architecture and implementation steps...');
+      return InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => widget.onToggleExpanded(item.id),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: StudioColors.navyBg.withOpacity(0.82),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isThinking
+                  ? const Color(0xFFC084FC).withOpacity(0.55)
+                  : StudioColors.borderSlate,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (isThinking)
+                    const SizedBox(
+                      width: 13,
+                      height: 13,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFC084FC)),
+                    )
+                  else
+                    const Icon(Icons.psychology_alt_rounded, size: 16, color: Color(0xFFC084FC)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      item.title.isNotEmpty ? item.title : (isThinking ? '💭 Thinking...' : '💭 Thought'),
+                      style: const TextStyle(
+                        color: Color(0xFFE9D5FF),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ),
+                  if (item.durationMs > 0)
+                    Text(
+                      '${(item.durationMs / 1000).toStringAsFixed(1)}s',
+                      style: const TextStyle(
+                        color: StudioColors.textMuted,
+                        fontSize: 10.5,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    item.expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                    size: 18,
+                    color: StudioColors.textMuted,
+                  ),
+                ],
+              ),
+              if (!item.expanded) ...[
+                const SizedBox(height: 4),
+                Text(
+                  bodyText.replaceAll('\n', ' '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: StudioColors.textMuted, fontSize: 11.5),
+                ),
+              ] else ...[
+                const Divider(color: Colors.white12, height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.24),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: SelectableText(
+                    bodyText,
+                    style: const TextStyle(
+                      color: StudioColors.textMuted,
+                      fontSize: 11.8,
+                      height: 1.45,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
     if (item.kind == AgentFeedKind.toolStep || item.kind == AgentFeedKind.warning) {
       final isWarn = item.kind == AgentFeedKind.warning || item.status == 'warning';
       final isRunning = item.status == 'running';
@@ -1019,36 +1139,75 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
     final refreshing = _refreshingIds.contains(item.id);
     final owner = item.actionData['owner'] ?? '';
     final repo = item.actionData['repo'] ?? '';
-    final repoUrl = item.actionData['repo_url'] ?? '';
-    final actionsUrl = live?['actions_url'] ?? item.actionData['actions_url'] ?? '$repoUrl/actions';
-    final releasesUrl = item.actionData['releases_url'] ?? '$repoUrl/releases';
-    final apkUrl = live?['apk_url']?.isNotEmpty == true ? live!['apk_url']! : releasesUrl;
-    final apkName = live?['apk_name'] ?? '';
-    final releaseTag = live?['release_tag'] ?? '';
-    final status = live?['status'] ?? 'triggered';
-    final conclusion = live?['conclusion'] ?? '';
+    final repoUrl = item.actionData['repo_url'] ?? 'https://github.com/$owner/$repo';
 
-    final statusLabel = conclusion.isNotEmpty ? '$status ($conclusion)' : status;
-    final isReady = apkName.isNotEmpty || conclusion == 'success';
+    final liveApkName = live?['apk_name'] ?? '';
+    final dataApkName = item.actionData['apk_name'] ?? '';
+    final apkName = liveApkName.isNotEmpty ? liveApkName : dataApkName;
+
+    final liveApkUrl = live?['apk_url'] ?? '';
+    final dataApkUrl = item.actionData['apk_url'] ?? '';
+    final releasesUrl = item.actionData['releases_url'] ?? '$repoUrl/releases';
+    final apkUrl = liveApkUrl.endsWith('.apk')
+        ? liveApkUrl
+        : (dataApkUrl.endsWith('.apk') ? dataApkUrl : (liveApkUrl.isNotEmpty ? liveApkUrl : releasesUrl));
+
+    final actionsUrl = (live?['actions_url']?.isNotEmpty == true ? live!['actions_url'] : item.actionData['actions_url']) ??
+        '$repoUrl/actions';
+    final releaseTag = (live?['release_tag']?.isNotEmpty == true ? live!['release_tag'] : item.actionData['release_tag']) ?? '';
+    final rawStatus = (live?['status']?.isNotEmpty == true ? live!['status'] : item.actionData['status']) ?? 'queued';
+    final conclusion = (live?['conclusion']?.isNotEmpty == true ? live!['conclusion'] : item.actionData['conclusion']) ?? '';
+
+    final friendlyStatus = switch (rawStatus.toLowerCase()) {
+      'queued' || 'triggered' || 'requested' || 'waiting' => 'Queued',
+      'in_progress' => 'In Progress',
+      'completed' => conclusion.isNotEmpty ? 'Completed ($conclusion)' : 'Completed',
+      _ => rawStatus,
+    };
+
+    final startMs = int.tryParse(item.actionData['started_at_ms'] ?? '') ?? 0;
+    final elapsedSecs = startMs > 0
+        ? ((DateTime.now().millisecondsSinceEpoch - startMs) ~/ 1000).clamp(0, 3600)
+        : 0;
+    final mm = (elapsedSecs ~/ 60).toString().padLeft(2, '0');
+    final ss = (elapsedSecs % 60).toString().padLeft(2, '0');
+    final timerBadge = startMs > 0 ? ' • ⏱ $mm:$ss' : '';
+
+    final isReady = apkName.isNotEmpty || (rawStatus == 'completed' && conclusion == 'success');
+    final isFailed = rawStatus == 'completed' && conclusion.isNotEmpty && conclusion != 'success';
+    final accent = isFailed
+        ? StudioColors.danger
+        : (isReady ? StudioColors.emerald : StudioColors.cyan);
 
     return Container(
       margin: const EdgeInsets.only(top: 10),
       padding: const EdgeInsets.all(11),
       decoration: BoxDecoration(
-        color: StudioColors.emerald.withOpacity(0.08),
+        color: accent.withOpacity(0.08),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: StudioColors.emerald.withOpacity(0.45)),
+        border: Border.all(color: accent.withOpacity(0.45)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.android_rounded, size: 17, color: StudioColors.emerald),
+              if (!isReady && !isFailed)
+                const SizedBox(
+                  width: 15,
+                  height: 15,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.cyan),
+                )
+              else
+                Icon(
+                  isFailed ? Icons.error_outline_rounded : Icons.android_rounded,
+                  size: 17,
+                  color: accent,
+                ),
               const SizedBox(width: 6),
               const Expanded(
                 child: Text(
-                  '📲 Track GitHub Actions APK Build',
+                  '🏗️ GitHub Actions APK Builder',
                   style: TextStyle(
                     color: StudioColors.emerald,
                     fontWeight: FontWeight.w800,
@@ -1059,13 +1218,13 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                 decoration: BoxDecoration(
-                  color: (isReady ? StudioColors.emerald : StudioColors.cyan).withOpacity(0.16),
+                  color: accent.withOpacity(0.16),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  statusLabel,
+                  '$friendlyStatus$timerBadge',
                   style: TextStyle(
-                    color: isReady ? StudioColors.emerald : StudioColors.cyan,
+                    color: accent,
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
                   ),
@@ -1076,8 +1235,10 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
           const SizedBox(height: 6),
           Text(
             apkName.isNotEmpty
-                ? 'Ready: $apkName ($releaseTag)'
-                : 'GitHub Actions compiles your APK in ~3 min. Refresh or open Releases below:',
+                ? 'APK Built & Published: $apkName ($releaseTag)'
+                : (isFailed
+                    ? 'Build finished with status: $conclusion. Inspect Actions Build logs.'
+                    : 'Auto-polling GitHub Actions every 10s (Queued → In Progress → Completed)...'),
             style: const TextStyle(color: StudioColors.textMuted, fontSize: 11.5),
           ),
           const SizedBox(height: 8),
@@ -1087,15 +1248,18 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
             children: [
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: StudioColors.emerald,
-                  foregroundColor: const Color(0xFF042F2E),
-                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                  backgroundColor: apkName.isNotEmpty ? StudioColors.emerald : StudioColors.bluePrimary,
+                  foregroundColor: apkName.isNotEmpty ? const Color(0xFF042F2E) : Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                 ),
                 onPressed: widget.onOpenUrl == null ? null : () => widget.onOpenUrl!(apkUrl),
-                icon: const Icon(Icons.install_mobile_rounded, size: 16),
+                icon: Icon(
+                  apkName.isNotEmpty ? Icons.download_rounded : Icons.install_mobile_rounded,
+                  size: 16,
+                ),
                 label: Text(
-                  apkName.isNotEmpty ? '📲 Download $apkName' : '📲 Check / Download Built APK',
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5),
+                  apkName.isNotEmpty ? '⬇️ Download Built APK' : '📲 Check Releases',
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
                 ),
               ),
               OutlinedButton.icon(
@@ -1123,7 +1287,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                       )
                     : const Icon(Icons.refresh_rounded, size: 15),
                 label: Text(
-                  refreshing ? 'Checking...' : 'Refresh Status',
+                  refreshing ? 'Checking...' : 'Refresh Now',
                   style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                 ),
               ),

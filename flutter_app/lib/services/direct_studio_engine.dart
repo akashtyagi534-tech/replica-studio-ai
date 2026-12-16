@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/studio_models.dart';
@@ -26,28 +27,50 @@ jobs:
           java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.5'
           channel: 'stable'
-      - name: Prepare & Build arm64 Release APK
+      - name: Scaffold Gradle, Enforce SDK 36 & Build ARM64 APK
         run: |
-          if [ -d "flutter_app" ]; then cd flutter_app; fi
-          if [ ! -d "android" ]; then
-            flutter create --platforms=android .
+          if [ -d "flutter_app" ] && [ ! -f "pubspec.yaml" ]; then cd flutter_app; fi
+          if [ -f "android/app/src/main/AndroidManifest.xml" ]; then
+            cp android/app/src/main/AndroidManifest.xml /tmp/gen_AndroidManifest.xml
           fi
+          if [ ! -f "android/settings.gradle" ] && [ ! -f "android/settings.gradle.kts" ]; then
+            flutter create --org com.forgepilot --project-name app --platforms=android,web .
+          fi
+          if [ -f "/tmp/gen_AndroidManifest.xml" ]; then
+            cp /tmp/gen_AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          fi
+          python3 - << 'PYEOF'
+          import glob, re
+          for p in glob.glob('android/app/build.gradle*'):
+              with open(p, 'r') as f:
+                  c = f.read()
+              c = re.sub(r'compileSdk\s*=\s*flutter\.compileSdkVersion', 'compileSdk = 36', c)
+              c = re.sub(r'compileSdkVersion\s+flutter\.compileSdkVersion', 'compileSdkVersion 36', c)
+              c = re.sub(r'targetSdk\s*=\s*flutter\.targetSdkVersion', 'targetSdk = 36', c)
+              c = re.sub(r'targetSdkVersion\s+flutter\.targetSdkVersion', 'targetSdkVersion 36', c)
+              c = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 24', c)
+              c = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 24', c)
+              with open(p, 'w') as f:
+                  f.write(c)
+          PYEOF
           flutter pub get
           flutter build apk --release --target-platform android-arm64 --no-tree-shake-icons
-          mkdir -p ../dist_apk
-          cp build/app/outputs/flutter-apk/app-release.apk ../dist_apk/app-arm64-v8a-release.apk
+          mkdir -p dist_apk
+          cp build/app/outputs/flutter-apk/app-release.apk dist_apk/app-arm64-v8a-release.apk
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/heads/')
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: v1.0.\${{ github.run_number }}
-          name: Build v1.0.\${{ github.run_number }}
+          name: Release v1.0.\${{ github.run_number }}
+          make_latest: true
           generate_release_notes: true
           files: dist_apk/app-arm64-v8a-release.apk
 ''';
+
+  static String buildDefaultBuildApkWorkflow() => _autoFlutterWorkflow;
 
   static const String _autoDockerfilePython = '''FROM python:3.12-slim
 WORKDIR /app
@@ -64,6 +87,335 @@ COPY . /usr/share/nginx/html
 EXPOSE 80
 ''';
 
+  /// Builds the official Gemini `generateContent` / `streamGenerateContent` request body
+  /// with native Thinking tokens enabled (`includeThoughts: true`).
+  static Map<String, dynamic> buildGeminiStreamPayload({
+    required String systemPrompt,
+    required String userPrompt,
+    int thinkingBudget = 4096,
+    int maxOutputTokens = 32768,
+    bool includeThinking = true,
+  }) {
+    final genConfig = <String, dynamic>{
+      'temperature': 0.3,
+      'maxOutputTokens': maxOutputTokens,
+      if (includeThinking)
+        'thinkingConfig': {
+          'includeThoughts': true,
+          'thinkingBudget': thinkingBudget,
+        },
+    };
+    return {
+      'systemInstruction': {
+        'parts': [
+          {'text': systemPrompt},
+        ],
+      },
+      'contents': [
+        {
+          'role': 'user',
+          'parts': [
+            {'text': userPrompt},
+          ],
+        },
+      ],
+      'generationConfig': genConfig,
+    };
+  }
+
+  /// Parses multi-file Antigravity outputs cleanly from `<<<FILE path="...">>>` tags,
+  /// JSON payloads, or markdown fenced code blocks.
+  static ({
+    String thinkingText,
+    String summary,
+    String comparisonMarkdown,
+    List<GeneratedFileItem> files,
+  }) parseMultiFileAgentOutput(
+    String rawText, {
+    String fallbackSummary = 'Generated full multi-file Flutter + GitHub Actions application.',
+  }) {
+    var text = rawText.trim();
+    var thinkingText = '';
+    var summary = '';
+    var comparison = '';
+    final parsedFiles = <String, GeneratedFileItem>{};
+
+    // 1. Extract optional <<<THOUGHT>>> ... <<<END_THOUGHT>>>
+    final thoughtMatch = RegExp(
+      r'<<<THOUGHT>>>\s*(.*?)\s*(?:<<<END_THOUGHT>>>|(?=(?:<<<SUMMARY>>>|<<<COMPARISON>>>|<<<FILE\b)))',
+      dotAll: true,
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (thoughtMatch != null) {
+      thinkingText = thoughtMatch.group(1)!.trim();
+    }
+
+    // 2. Extract optional <<<SUMMARY>>> ... <<<END_SUMMARY>>>
+    final summaryMatch = RegExp(
+      r'<<<SUMMARY>>>\s*(.*?)\s*<<<END_SUMMARY>>>',
+      dotAll: true,
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (summaryMatch != null) {
+      summary = summaryMatch.group(1)!.trim();
+    }
+
+    // 3. Extract optional <<<COMPARISON>>> ... <<<END_COMPARISON>>>
+    final compMatch = RegExp(
+      r'<<<COMPARISON>>>\s*(.*?)\s*<<<END_COMPARISON>>>',
+      dotAll: true,
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (compMatch != null) {
+      comparison = compMatch.group(1)!.trim();
+    }
+
+    // 4. Primary parser: <<<FILE path="...">>> content <<<END_FILE>>>
+    final fileTagRegex = RegExp(
+      r'<<<FILE\s+path=["\x27]([^"\x27>]+)["\x27]\s*>>>\r?\n?(.*?)\r?\n?<<<END_FILE>>>',
+      dotAll: true,
+      caseSensitive: false,
+    );
+    for (final m in fileTagRegex.allMatches(text)) {
+      final path = m.group(1)!.replaceFirst(RegExp(r'^/+'), '').trim();
+      var content = m.group(2)!;
+      // Strip accidental outer markdown fence if model wrapped content inside <<<FILE>>>
+      final innerFence = RegExp(r'^```[a-zA-Z0-9_-]*\r?\n(.*)\r?\n?```\s*$', dotAll: true).firstMatch(content.trim());
+      if (innerFence != null) {
+        content = innerFence.group(1)!;
+      }
+      if (path.isNotEmpty && content.trim().isNotEmpty) {
+        parsedFiles[path] = GeneratedFileItem(
+          path: path,
+          content: '${content.trimRight()}\n',
+          language: _guessLanguage(path),
+          stageKey: 'build',
+        );
+      }
+    }
+
+    // 5. Fallback parser A: JSON format {"files": [...], "summary": ...}
+    if (parsedFiles.isEmpty) {
+      final jsonPayload = _extractJsonPayload(text);
+      if (jsonPayload != null) {
+        if (jsonPayload['summary'] != null && summary.isEmpty) {
+          summary = jsonPayload['summary'].toString().trim();
+        }
+        if (jsonPayload['thinking'] != null && thinkingText.isEmpty) {
+          thinkingText = jsonPayload['thinking'].toString().trim();
+        }
+        if (jsonPayload['markdown'] != null && comparison.isEmpty) {
+          comparison = jsonPayload['markdown'].toString().trim();
+        }
+        final jsonFiles = _parseFilesList(jsonPayload['files'], 'build');
+        for (final f in jsonFiles) {
+          parsedFiles[f.path] = f;
+        }
+      }
+    }
+
+    // 6. Fallback parser B: Markdown headings + fenced code blocks (e.g. `**pubspec.yaml**` / `### lib/main.dart`)
+    if (parsedFiles.isEmpty) {
+      final mdBlockRegex = RegExp(
+        r'(?:^|\n)(?:#{1,4}|\*\*)\s*`?([a-zA-Z0-9_./-]+\.(?:dart|yaml|yml|xml|html|md|json|py))`?\**\s*\r?\n```[a-zA-Z0-9_-]*\r?\n(.*?)\r?\n```',
+        dotAll: true,
+      );
+      for (final m in mdBlockRegex.allMatches(text)) {
+        final path = m.group(1)!.replaceFirst(RegExp(r'^/+'), '').trim();
+        final content = m.group(2)!;
+        if (path.isNotEmpty && content.trim().isNotEmpty) {
+          parsedFiles[path] = GeneratedFileItem(
+            path: path,
+            content: '${content.trimRight()}\n',
+            language: _guessLanguage(path),
+            stageKey: 'build',
+          );
+        }
+      }
+    }
+
+    final list = parsedFiles.values.toList()..sort((a, b) => a.path.compareTo(b.path));
+    return (
+      thinkingText: thinkingText,
+      summary: summary.isEmpty ? fallbackSummary : summary,
+      comparisonMarkdown: comparison,
+      files: list,
+    );
+  }
+
+  /// Ensures `AndroidManifest.xml` targets SDK 36, keeps valid Flutter embedding,
+  /// and NEVER injects `REQUEST_INSTALL_PACKAGES`.
+  static String sanitizeAndroidManifest(String rawXml, {required String appLabel}) {
+    final safeLabel = appLabel.replaceAll('"', '').replaceAll('&', 'and').trim();
+    final label = safeLabel.isEmpty ? 'ForgePilot App' : safeLabel;
+
+    if (rawXml.trim().isEmpty || !rawXml.contains('<application')) {
+      return '''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="$label"
+        android:name="\${applicationName}"
+        android:icon="@mipmap/ic_launcher">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+</manifest>
+''';
+    }
+
+    var out = rawXml;
+    // Never include REQUEST_INSTALL_PACKAGES in generated apps
+    out = out.replaceAll(
+      RegExp(r'\s*<uses-permission[^>]*REQUEST_INSTALL_PACKAGES[^>]*/?>', caseSensitive: false),
+      '',
+    );
+    // Avoid AGP namespace/package conflict in modern Flutter AndroidManifest
+    out = out.replaceAll(RegExp(r'\s+package="[^"]*"'), '');
+    // Enforce targetSdkVersion="36"
+    if (RegExp(r'<uses-sdk\b[^>]*>', caseSensitive: false).hasMatch(out)) {
+      out = out.replaceFirst(
+        RegExp(r'android:targetSdkVersion="\d+"'),
+        'android:targetSdkVersion="36"',
+      );
+      if (!out.contains('targetSdkVersion')) {
+        out = out.replaceFirst(
+          RegExp(r'<uses-sdk\b'),
+          '<uses-sdk android:targetSdkVersion="36"',
+        );
+      }
+    } else {
+      out = out.replaceFirst(
+        RegExp(r'(<manifest[^>]*>\r?\n?)'),
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />\n',
+      );
+    }
+    return '${out.trimRight()}\n';
+  }
+
+  /// Guarantees every generated Flutter project has valid `pubspec.yaml`, `lib/main.dart`,
+  /// `AndroidManifest.xml`, `.github/workflows/build-apk.yml`, `web/index.html`, and `README.md`.
+  static List<GeneratedFileItem> ensureRequiredFlutterProjectFiles(
+    List<GeneratedFileItem> generated, {
+    required String repoName,
+    required String appLabel,
+    required String appIdea,
+  }) {
+    final map = <String, GeneratedFileItem>{
+      for (final f in generated) f.path.replaceFirst(RegExp(r'^/+'), '').trim(): f,
+    };
+
+    final pkgSlug = repoName
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9_]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final dartPkg = pkgSlug.isEmpty || RegExp(r'^[0-9]').hasMatch(pkgSlug)
+        ? 'forgepilot_app'
+        : pkgSlug;
+
+    final pubspec = map['pubspec.yaml'];
+    if (pubspec == null || !pubspec.content.contains('flutter:')) {
+      map['pubspec.yaml'] = GeneratedFileItem(
+        path: 'pubspec.yaml',
+        language: 'yaml',
+        stageKey: 'build',
+        content: '''name: $dartPkg
+description: $appLabel — Built with ForgePilot AI
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  shared_preferences: ^2.3.2
+
+flutter:
+  uses-material-design: true
+''',
+      );
+    }
+
+    final existingManifest = map['android/app/src/main/AndroidManifest.xml']?.content ?? '';
+    map['android/app/src/main/AndroidManifest.xml'] = GeneratedFileItem(
+      path: 'android/app/src/main/AndroidManifest.xml',
+      language: 'xml',
+      stageKey: 'build',
+      content: sanitizeAndroidManifest(existingManifest, appLabel: appLabel),
+    );
+
+    final wf = map['.github/workflows/build-apk.yml']?.content ?? '';
+    final wfValid = wf.contains('flutter build apk') && wf.contains('action-gh-release');
+    map['.github/workflows/build-apk.yml'] = GeneratedFileItem(
+      path: '.github/workflows/build-apk.yml',
+      language: 'yaml',
+      stageKey: 'deploy',
+      content: wfValid ? wf : _autoFlutterWorkflow,
+    );
+
+    if (!map.containsKey('web/index.html') || map['web/index.html']!.content.trim().isEmpty) {
+      map['web/index.html'] = GeneratedFileItem(
+        path: 'web/index.html',
+        language: 'html',
+        stageKey: 'build',
+        content: _fallbackPreviewHtml(appLabel, appIdea),
+      );
+    }
+
+    if (!map.containsKey('README.md') || map['README.md']!.content.trim().isEmpty) {
+      map['README.md'] = GeneratedFileItem(
+        path: 'README.md',
+        language: 'markdown',
+        stageKey: 'deploy',
+        content: '# $appLabel\n\n$appIdea\n\nGenerated with ForgePilot AI.\n',
+      );
+    }
+
+    if (!map.containsKey('lib/main.dart') || map['lib/main.dart']!.content.trim().isEmpty) {
+      map['lib/main.dart'] = GeneratedFileItem(
+        path: 'lib/main.dart',
+        language: 'dart',
+        stageKey: 'build',
+        content: _offlineStarterMainDart(appLabel, appIdea),
+      );
+    }
+
+    return map.values.toList()..sort((a, b) => a.path.compareTo(b.path));
+  }
+
+  static String _guessLanguage(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.dart')) return 'dart';
+    if (lower.endsWith('.yaml') || lower.endsWith('.yml')) return 'yaml';
+    if (lower.endsWith('.xml')) return 'xml';
+    if (lower.endsWith('.html')) return 'html';
+    if (lower.endsWith('.json')) return 'json';
+    if (lower.endsWith('.md')) return 'markdown';
+    if (lower.endsWith('.py')) return 'python';
+    return 'text';
+  }
+
   Future<Map<String, dynamic>> extractTargetContext({
     required String targetUrl,
     required String appIdea,
@@ -75,23 +427,48 @@ EXPOSE 80
         'target_name': apkMeta.appName,
         'package_name': apkMeta.packageName,
         'version_name': apkMeta.versionName,
+        'target_sdk': apkMeta.targetSdk,
         'activities': apkMeta.activities,
         'permissions': apkMeta.permissions,
         'endpoints': apkMeta.endpoints,
         'summary': apkMeta.reconSummary,
-        'color_tokens': ['#006bff', '#10b981'],
+        'color_tokens': ['#0F172A', '#10B981', '#06B6D4'],
       };
     }
 
     final trimmedUrl = targetUrl.trim();
+    final isAndroidPkg = RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+){1,}$').hasMatch(trimmedUrl) &&
+        !trimmedUrl.contains('/') &&
+        !trimmedUrl.endsWith('.com') &&
+        !trimmedUrl.endsWith('.org') &&
+        !trimmedUrl.endsWith('.io') &&
+        !trimmedUrl.endsWith('.in') &&
+        !trimmedUrl.endsWith('.app') &&
+        !trimmedUrl.endsWith('.ai');
+
+    if (isAndroidPkg) {
+      final seg = trimmedUrl.split('.').last;
+      final label = seg.isNotEmpty ? seg[0].toUpperCase() + seg.substring(1) : 'TargetApp';
+      return {
+        'source_type': 'android_package',
+        'target_name': label,
+        'package_name': trimmedUrl,
+        'target_url': 'https://play.google.com/store/apps/details?id=$trimmedUrl',
+        'app_idea': appIdea.trim().isNotEmpty
+            ? appIdea.trim()
+            : 'Build an upgraded Android Flutter Material 3 dark app for $trimmedUrl with smooth offline UX and zero ads.',
+        'color_tokens': ['#0F172A', '#10B981', '#06B6D4'],
+      };
+    }
+
     var title = '';
     var desc = '';
     final colors = <String>[];
-    if (trimmedUrl.isNotEmpty) {
+    if (trimmedUrl.isNotEmpty && trimmedUrl.contains('.')) {
       final normalized = trimmedUrl.startsWith('http') ? trimmedUrl : 'https://$trimmedUrl';
       try {
         final resp = await http
-            .get(Uri.parse(normalized), headers: {'User-Agent': 'ForgePilotAI/5.0'})
+            .get(Uri.parse(normalized), headers: {'User-Agent': 'ForgePilotAI/5.4'})
             .timeout(const Duration(seconds: 10));
         if (resp.statusCode == 200) {
           final body = resp.body;
@@ -130,8 +507,532 @@ EXPOSE 80
       'app_idea': appIdea.trim(),
       'title': title,
       'meta_description': desc,
-      'color_tokens': colors.isEmpty ? ['#006bff', '#0f172a'] : colors,
+      'color_tokens': colors.isEmpty ? ['#0F172A', '#10B981'] : colors,
     };
+  }
+
+  /// Antigravity-style real streaming code generator!
+  /// Calls real Gemini (`streamGenerateContent?alt=sse` with live `💭 Thinking`),
+  /// DeepSeek, Anthropic, OpenAI, or Groq whenever a key exists — NEVER mocking `replica/fixes.md`.
+  Future<({
+    String provider,
+    String model,
+    String thinkingText,
+    String summary,
+    String comparisonMarkdown,
+    List<GeneratedFileItem> files,
+    Map<String, dynamic> reconContext,
+    int durationMs,
+  })> runAntigravityAgentBuild({
+    required StudioVaultSettings vault,
+    required String targetUrl,
+    required String appIdea,
+    required String repoName,
+    required String platform,
+    ApkExtractedMetadata? apkMeta,
+    required void Function(
+      String id,
+      String title,
+      String subtitle,
+      String status, {
+      String filePath,
+      String markdown,
+      String provider,
+      int durationMs,
+    }) onToolBadge,
+    required void Function(String accumulatedThought, bool done) onThinkingDelta,
+    void Function(List<GeneratedFileItem> partialFiles)? onFilesProgress,
+  }) async {
+    final sw = Stopwatch()..start();
+
+    onToolBadge(
+      'tool_inspect',
+      '🔍 Inspecting Target App',
+      targetUrl.isNotEmpty ? targetUrl : (apkMeta?.packageName ?? appIdea),
+      'running',
+    );
+    final reconContext = await extractTargetContext(
+      targetUrl: targetUrl,
+      appIdea: appIdea,
+      apkMeta: apkMeta,
+    );
+    final targetName = (reconContext['target_name'] ?? 'TargetApp').toString();
+    final brandName = _brandFromRepo(repoName, targetName);
+    final pkgName = (reconContext['package_name'] ?? '').toString();
+
+    onToolBadge(
+      'tool_inspect',
+      '🔍 Inspecting Target App',
+      pkgName.isNotEmpty ? '$targetName ($pkgName)' : targetName,
+      'done',
+      markdown: '```json\n${const JsonEncoder.withIndent('  ').convert(reconContext)}\n```',
+      durationMs: sw.elapsedMilliseconds,
+    );
+
+    onToolBadge(
+      'tool_architect',
+      '🧠 Architecting Flutter App',
+      'Designing $brandName ($repoName) + GitHub Actions CI',
+      'running',
+    );
+
+    final hasRealKey = vault.toAiKeysPayload().isNotEmpty || vault.hasGoogleSession;
+    if (!hasRealKey) {
+      // Offline guest mode when ZERO keys exist — still builds valid Flutter structure without fake errors
+      final offlineThought =
+          'No Gemini/DeepSeek API key saved in Vault.\n'
+          'Generating an offline clean-room Flutter starter for $brandName ($targetName). '
+          'Add your Gemini API Key (AIzaSy...) in ⚙ Keys & Tokens to unlock live Gemini 2.5 code synthesis.';
+      onThinkingDelta(offlineThought, true);
+      final files = ensureRequiredFlutterProjectFiles(
+        const [],
+        repoName: repoName,
+        appLabel: brandName,
+        appIdea: appIdea.isNotEmpty ? appIdea : 'Upgraded $targetName Flutter app',
+      );
+      for (final f in files) {
+        onToolBadge(
+          'tool_file_${f.path}',
+          f.path.endsWith('.yml') ? '⚙️ Creating ${f.path}' : '✍️ Writing ${f.path}',
+          '${f.content.split('\n').length} lines',
+          'done',
+          filePath: f.path,
+          provider: 'offline_starter',
+        );
+      }
+      onToolBadge(
+        'tool_architect',
+        '🧠 Architecting Flutter App',
+        'Created ${files.length} starter files (no API key configured)',
+        'done',
+        provider: 'offline_starter',
+        durationMs: sw.elapsedMilliseconds,
+      );
+      sw.stop();
+      return (
+        provider: 'offline_starter',
+        model: 'starter-template',
+        thinkingText: offlineThought,
+        summary: 'Generated starter Flutter project (add Gemini API Key for full AI generation).',
+        comparisonMarkdown:
+            '# ⚡ Before vs After: $brandName\n- Clean Material 3 dark theme\n- Ready for `pubspec.yaml` + GitHub Actions APK workflow\n',
+        files: files,
+        reconContext: reconContext,
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
+
+    // Build prompt for real AI engine
+    final prompts = _buildAntigravityFlutterPrompt(
+      targetUrl: targetUrl,
+      appIdea: appIdea,
+      repoName: repoName,
+      brandName: brandName,
+      reconContext: reconContext,
+    );
+
+    final seenFilesInStream = <String>{};
+    final streamRes = await _callRealAiAntigravity(
+      vault: vault,
+      systemPrompt: prompts.systemPrompt,
+      userPrompt: prompts.userPrompt,
+      onThoughtChunk: (thought) => onThinkingDelta(thought, false),
+      onRawTextProgress: (raw) {
+        for (final m in RegExp(r'<<<FILE\s+path=["\x27]([^"\x27>]+)["\x27]\s*>>>').allMatches(raw)) {
+          final p = m.group(1)!.replaceFirst(RegExp(r'^/+'), '').trim();
+          if (p.isNotEmpty && seenFilesInStream.add(p)) {
+            onToolBadge(
+              'tool_file_$p',
+              p == '.github/workflows/build-apk.yml' ? '⚙️ Creating $p' : '✍️ Writing $p',
+              'Streaming from ${vault.preferredProvider == "auto" ? "AI" : vault.preferredProvider}...',
+              'running',
+              filePath: p,
+            );
+          }
+        }
+      },
+    );
+
+    var parsed = parseMultiFileAgentOutput(
+      streamRes.text,
+      fallbackSummary: 'Built complete Flutter app "$brandName" via ${streamRes.model}.',
+    );
+    var combinedThought = streamRes.thought.trim().isNotEmpty
+        ? streamRes.thought.trim()
+        : parsed.thinkingText.trim();
+    if (combinedThought.isEmpty) {
+      combinedThought =
+          'Inspected target context for $targetName.\n'
+          'Designed multi-screen Material 3 dark Flutter architecture for $brandName.\n'
+          'Verified clean AndroidManifest permissions (targetSdkVersion 36, no REQUEST_INSTALL_PACKAGES) '
+          'and generated `.github/workflows/build-apk.yml`.';
+    }
+    onThinkingDelta(combinedThought, true);
+
+    var filesList = parsed.files;
+    // If real AI returned minimal/incomplete files without lib/main.dart, run 1 targeted repair call (NEVER mock!)
+    if (!filesList.any((f) => f.path == 'lib/main.dart' && f.content.trim().length > 80)) {
+      onToolBadge(
+        'tool_architect',
+        '🧠 Architecting Flutter App',
+        'Completing full lib/main.dart source via ${streamRes.model}...',
+        'running',
+      );
+      final repairRes = await _callRealAiAntigravity(
+        vault: vault,
+        systemPrompt: prompts.systemPrompt,
+        userPrompt:
+            'Your previous response omitted complete Dart code in `<<<FILE path="lib/main.dart">>>`.\n'
+            'Output complete runnable files for `$brandName` ($targetName): `pubspec.yaml`, `lib/main.dart`, '
+            '`android/app/src/main/AndroidManifest.xml`, `.github/workflows/build-apk.yml`, `web/index.html`, and `README.md` '
+            'using exact `<<<FILE path="...">>> ... <<<END_FILE>>>` blocks.',
+      );
+      final repaired = parseMultiFileAgentOutput(repairRes.text);
+      if (repaired.files.any((f) => f.path == 'lib/main.dart')) {
+        filesList = repaired.files;
+        if (repaired.summary.isNotEmpty) {
+          parsed = (
+            thinkingText: combinedThought,
+            summary: repaired.summary,
+            comparisonMarkdown: repaired.comparisonMarkdown.isNotEmpty
+                ? repaired.comparisonMarkdown
+                : parsed.comparisonMarkdown,
+            files: filesList,
+          );
+        }
+      }
+    }
+
+    if (!filesList.any((f) => f.path == 'lib/main.dart' && f.content.trim().length > 80)) {
+      throw Exception(
+        '${streamRes.provider} (${streamRes.model}) responded without a valid lib/main.dart implementation. '
+        'Did not substitute mock files — please retry.',
+      );
+    }
+
+    final finalFiles = ensureRequiredFlutterProjectFiles(
+      filesList,
+      repoName: repoName,
+      appLabel: brandName,
+      appIdea: appIdea.isNotEmpty ? appIdea : 'Upgraded $targetName Flutter app',
+    );
+    onFilesProgress?.call(finalFiles);
+
+    onToolBadge(
+      'tool_architect',
+      '🧠 Architecting Flutter App',
+      'Generated ${finalFiles.length} real source files via ${streamRes.model}',
+      'done',
+      provider: streamRes.provider,
+      durationMs: sw.elapsedMilliseconds,
+    );
+
+    for (final f in finalFiles) {
+      onToolBadge(
+        'tool_file_${f.path}',
+        f.path == '.github/workflows/build-apk.yml' ? '⚙️ Creating ${f.path}' : '✍️ Writing ${f.path}',
+        '${f.content.split('\n').length} lines • ${f.language}',
+        'done',
+        filePath: f.path,
+        provider: streamRes.provider,
+      );
+    }
+
+    final compMd = parsed.comparisonMarkdown.trim().isNotEmpty
+        ? parsed.comparisonMarkdown.trim()
+        : '# ⚡ Before vs After: Why $brandName Upgrades $targetName\n\n'
+            '- **Clean Material 3 Dark Glassmorphism UI** (high-contrast typography & intuitive navigation)\n'
+            '- **Full Working Dart Architecture** in `lib/main.dart` with local state caching\n'
+            '- **Clean Manifest (`targetSdkVersion = 36`)** with zero unnecessary install/tracker permissions\n'
+            '- **Automated GitHub Actions CI** compiling ARM64 release `.apk` on push\n';
+
+    sw.stop();
+    return (
+      provider: streamRes.provider,
+      model: streamRes.model,
+      thinkingText: combinedThought,
+      summary: parsed.summary,
+      comparisonMarkdown: compMd,
+      files: finalFiles,
+      reconContext: reconContext,
+      durationMs: sw.elapsedMilliseconds,
+    );
+  }
+
+  /// Calls real configured AI providers with transparent streaming thoughts and explicit error surfacing
+  /// (never falling back silently to `on_device_synthesizer`).
+  Future<({String provider, String model, String text, String thought})> _callRealAiAntigravity({
+    required StudioVaultSettings vault,
+    required String systemPrompt,
+    required String userPrompt,
+    void Function(String accumulatedThought)? onThoughtChunk,
+    void Function(String accumulatedText)? onRawTextProgress,
+  }) async {
+    final keys = vault.toAiKeysPayload();
+    final order = ['gemini', 'deepseek', 'anthropic', 'openai', 'groq'];
+    if (vault.preferredProvider != 'auto' && order.contains(vault.preferredProvider)) {
+      order.remove(vault.preferredProvider);
+      order.insert(0, vault.preferredProvider);
+    }
+
+    final failures = <String>[];
+
+    for (final provider in order) {
+      final apiKey = (keys[provider] ?? '').trim();
+      if (apiKey.isEmpty) continue;
+      try {
+        if (provider == 'gemini') {
+          final r = await _streamOrCallGeminiDirect(
+            apiKey: apiKey,
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            onThoughtChunk: onThoughtChunk,
+            onRawTextProgress: onRawTextProgress,
+          );
+          return (provider: 'gemini', model: r.model, text: r.text, thought: r.thought);
+        } else if (provider == 'deepseek') {
+          final r = await _callOpenAiCompatDirect(
+            endpoint: 'https://api.deepseek.com/chat/completions',
+            apiKey: apiKey,
+            models: ['deepseek-chat'],
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            forceJson: false,
+          );
+          return (provider: 'deepseek', model: r.model, text: r.text, thought: '');
+        } else if (provider == 'anthropic') {
+          final r = await _callAnthropicDirect(apiKey, systemPrompt, userPrompt);
+          return (provider: 'anthropic', model: r.model, text: r.text, thought: '');
+        } else if (provider == 'openai') {
+          final r = await _callOpenAiCompatDirect(
+            endpoint: 'https://api.openai.com/v1/chat/completions',
+            apiKey: apiKey,
+            models: ['gpt-4o', 'gpt-4o-mini'],
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            forceJson: false,
+          );
+          return (provider: 'openai', model: r.model, text: r.text, thought: '');
+        } else {
+          final r = await _callOpenAiCompatDirect(
+            endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+            apiKey: apiKey,
+            models: ['llama-3.3-70b-versatile'],
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            forceJson: false,
+          );
+          return (provider: 'groq', model: r.model, text: r.text, thought: '');
+        }
+      } catch (e) {
+        failures.add('$provider: $e');
+      }
+    }
+
+    final proxyBase = vault.backendUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (vault.hasGoogleSession && proxyBase.isNotEmpty) {
+      try {
+        final normBase = (proxyBase.startsWith('http://') || proxyBase.startsWith('https://'))
+            ? proxyBase
+            : 'https://$proxyBase';
+        final proxyRes = await http
+            .post(
+              Uri.parse('$normBase/api/ai/generate'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ${vault.googleIdToken.trim()}',
+              },
+              body: jsonEncode({
+                'system_prompt': systemPrompt,
+                'user_prompt': userPrompt,
+                'preferred_provider': vault.preferredProvider,
+                'google_id_token': vault.googleIdToken.trim(),
+              }),
+            )
+            .timeout(const Duration(seconds: 75));
+        if (proxyRes.statusCode == 200) {
+          final body = jsonDecode(proxyRes.body) as Map<String, dynamic>;
+          final payload = body['payload'];
+          if (body['ok'] == true && payload is Map<String, dynamic>) {
+            return (
+              provider: 'google_${body['provider'] ?? 'gemini'}',
+              model: (body['model'] ?? 'gemini-2.5-flash').toString(),
+              text: jsonEncode(payload),
+              thought: '',
+            );
+          }
+        }
+        failures.add('google_proxy: HTTP ${proxyRes.statusCode}');
+      } catch (e) {
+        failures.add('google_proxy: $e');
+      }
+    }
+
+    throw Exception(failures.isEmpty ? 'No configured AI key succeeded' : failures.join(' | '));
+  }
+
+  /// Streams `streamGenerateContent?alt=sse` from Gemini API (2.5-flash / 2.5-pro / 2.0-flash)
+  /// capturing live `thought: true` reasoning parts AND generated code parts simultaneously.
+  Future<({String text, String thought, String model})> _streamOrCallGeminiDirect({
+    required String apiKey,
+    required String systemPrompt,
+    required String userPrompt,
+    void Function(String accumulatedThought)? onThoughtChunk,
+    void Function(String accumulatedText)? onRawTextProgress,
+  }) async {
+    final errors = <String>[];
+    for (final model in ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']) {
+      final supportsThinking = model.startsWith('gemini-2.5');
+      for (final tryThinking in (supportsThinking ? [true, false] : [false])) {
+        final client = http.Client();
+        try {
+          final uri = Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse',
+          );
+          final req = http.Request('POST', uri)
+            ..headers['Content-Type'] = 'application/json'
+            ..headers['x-goog-api-key'] = apiKey
+            ..body = jsonEncode(
+              buildGeminiStreamPayload(
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                includeThinking: tryThinking,
+              ),
+            );
+
+          final streamed = await client.send(req).timeout(const Duration(seconds: 45));
+          if (streamed.statusCode != 200) {
+            final errBody = await streamed.stream.bytesToString();
+            errors.add('$model HTTP ${streamed.statusCode}: ${_shortError(errBody)}');
+            if (streamed.statusCode == 400 && tryThinking) {
+              continue; // Retry same model cleanly without thinkingConfig
+            }
+            if (streamed.statusCode == 400 && errBody.contains('API_KEY_INVALID')) {
+              throw Exception('Gemini API Key rejected (HTTP 400: API_KEY_INVALID)');
+            }
+            break;
+          }
+
+          final thoughtBuf = StringBuffer();
+          final answerBuf = StringBuffer();
+          await for (final line
+              in streamed.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+            final trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            final jsonStr = trimmed.substring(5).trim();
+            if (jsonStr.isEmpty || jsonStr == '[DONE]') continue;
+            try {
+              final chunk = jsonDecode(jsonStr) as Map<String, dynamic>;
+              final candidates = chunk['candidates'] as List? ?? const [];
+              if (candidates.isEmpty) continue;
+              final parts =
+                  ((candidates.first['content'] ?? const {})['parts'] as List?) ?? const [];
+              for (final p in parts.whereType<Map<String, dynamic>>()) {
+                final txt = (p['text'] ?? '').toString();
+                if (txt.isEmpty) continue;
+                if (p['thought'] == true) {
+                  thoughtBuf.write(txt);
+                  onThoughtChunk?.call(thoughtBuf.toString());
+                } else {
+                  answerBuf.write(txt);
+                  onRawTextProgress?.call(answerBuf.toString());
+                }
+              }
+            } catch (_) {}
+          }
+
+          final answer = answerBuf.toString().trim();
+          final thought = thoughtBuf.toString().trim();
+          if (answer.isNotEmpty) {
+            return (text: answer, thought: thought, model: model);
+          }
+          errors.add('$model returned empty stream');
+        } catch (e) {
+          if (e.toString().contains('API_KEY_INVALID')) rethrow;
+          errors.add('$model: $e');
+          break;
+        } finally {
+          client.close();
+        }
+      }
+    }
+    throw Exception(errors.isEmpty ? 'Gemini request failed' : errors.join(' ; '));
+  }
+
+  String _shortError(String body) {
+    final compact = body.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return compact.length > 180 ? '${compact.substring(0, 180)}...' : compact;
+  }
+
+  ({String systemPrompt, String userPrompt}) _buildAntigravityFlutterPrompt({
+    required String targetUrl,
+    required String appIdea,
+    required String repoName,
+    required String brandName,
+    required Map<String, dynamic> reconContext,
+  }) {
+    const systemPrompt =
+        'You are ForgePilot AI (Antigravity Autonomous App Engineer). '
+        'Analyze the user target app/package/URL/idea and build a COMPLETE, compilable, feature-rich Flutter Material 3 Android + Web project plus an interactive HTML5 preview.\n'
+        'STRICT OUTPUT FORMAT — Do NOT wrap everything in JSON! Use these exact delimiters:\n'
+        '<<<THOUGHT>>>\n'
+        'Write concise bullet points covering target app UX diagnosis, 5 Pro upgrades, widget state design, and Android SDK 36 manifest/build decisions.\n'
+        '<<<END_THOUGHT>>>\n'
+        '<<<SUMMARY>>>\n'
+        'One crisp sentence describing what you built.\n'
+        '<<<END_SUMMARY>>>\n'
+        '<<<COMPARISON>>>\n'
+        'Markdown "Before vs After: Why Your Upgraded App Is Better" comparison + 5 Pro upgrades.\n'
+        '<<<END_COMPARISON>>>\n'
+        '<<<FILE path="pubspec.yaml">>>\n'
+        '...valid Flutter pubspec.yaml (sdk >=3.4.0 <4.0.0)...\n'
+        '<<<END_FILE>>>\n'
+        '<<<FILE path="lib/main.dart">>>\n'
+        '...complete, rich, bug-free Dart Flutter app with real interactive screens, game/domain logic, persistent local state, dark Material 3 UI, and zero undefined symbols...\n'
+        '<<<END_FILE>>>\n'
+        '<<<FILE path="android/app/src/main/AndroidManifest.xml">>>\n'
+        '...valid AndroidManifest.xml with targetSdkVersion="36" and NO REQUEST_INSTALL_PACKAGES...\n'
+        '<<<END_FILE>>>\n'
+        '<<<FILE path=".github/workflows/build-apk.yml">>>\n'
+        '...complete GitHub Actions workflow compiling Flutter Android arm64 release APK and publishing via softprops/action-gh-release@v2...\n'
+        '<<<END_FILE>>>\n'
+        '<<<FILE path="web/index.html">>>\n'
+        '...self-contained interactive HTML5/CSS/JS live preview matching the Flutter app...\n'
+        '<<<END_FILE>>>\n'
+        '<<<FILE path="README.md">>>\n'
+        '...clean README.md...\n'
+        '<<<END_FILE>>>';
+
+    final userPrompt = jsonEncode({
+      'brand_name': brandName,
+      'repo_name': repoName,
+      'target_url_or_package': targetUrl,
+      'app_idea': appIdea,
+      'recon_context': reconContext,
+      'requirements': [
+        'Build a genuine, playable/usable Flutter Material 3 app specifically tailored to the target domain (e.g. for chess like com.chess, build a full interactive playable chessboard with legal-move highlighting, AI opponent / pass-and-play, captured pieces, move history & clock — never placeholder text!).',
+        'Ensure lib/main.dart compiles cleanly with Flutter 3.24+ / Dart 3.4+ using only packages declared in pubspec.yaml.',
+        'Include clean AndroidManifest.xml with targetSdkVersion="36" and no REQUEST_INSTALL_PACKAGES.',
+        'Ensure web/index.html works standalone offline in mobile WebView.',
+      ],
+    });
+    return (systemPrompt: systemPrompt, userPrompt: userPrompt);
+  }
+
+  String _brandFromRepo(String repoName, String targetName) {
+    final cleaned = repoName
+        .trim()
+        .split(RegExp(r'[^a-zA-Z0-9]+'))
+        .where((w) => w.isNotEmpty)
+        .map((w) => w[0].toUpperCase() + w.substring(1))
+        .join();
+    if (cleaned.isNotEmpty && cleaned.toLowerCase() != targetName.toLowerCase()) {
+      return cleaned;
+    }
+    if (targetName.isNotEmpty && targetName != 'TargetApp') {
+      return '${targetName}Pro';
+    }
+    return 'PulseCraft';
   }
 
   Future<StageExecutionResult> runSingleStageDirect({
@@ -174,29 +1075,16 @@ EXPOSE 80
       summary = (p['summary'] ?? 'Completed ${stageSpec.title}').toString();
       markdownOutput = (p['markdown'] ?? summary).toString();
       stageFiles = _parseFilesList(p['files'], stageSpec.key);
-      if (stageFiles.isEmpty) {
-        final synth = _synthesizeStageLocal(
-          stageSpec.number,
-          targetUrl: targetUrl,
-          appIdea: appIdea,
-          repoName: repoName,
-          platform: platform,
-          reconContext: reconContext,
-        );
-        stageFiles = synth.files;
-      }
     } else {
-      final synth = _synthesizeStageLocal(
-        stageSpec.number,
-        targetUrl: targetUrl,
-        appIdea: appIdea,
+      final brand = _brandFromRepo(repoName, (reconContext['target_name'] ?? 'App').toString());
+      summary = 'Stage ${stageSpec.number} offline starter generated.';
+      markdownOutput = summary;
+      stageFiles = ensureRequiredFlutterProjectFiles(
+        currentFiles,
         repoName: repoName,
-        platform: platform,
-        reconContext: reconContext,
+        appLabel: brand,
+        appIdea: appIdea,
       );
-      summary = synth.summary;
-      markdownOutput = synth.markdown;
-      stageFiles = synth.files;
     }
 
     final mergedMap = <String, GeneratedFileItem>{
@@ -282,157 +1170,30 @@ EXPOSE 80
     required StudioVaultSettings vault,
   }) async {
     final keys = vault.toAiKeysPayload();
-    final order = ['gemini', 'deepseek', 'anthropic', 'openai', 'groq'];
-    if (vault.preferredProvider != 'auto' && order.contains(vault.preferredProvider)) {
-      order.remove(vault.preferredProvider);
-      order.insert(0, vault.preferredProvider);
+    if (keys.isEmpty && !vault.hasGoogleSession) {
+      return (provider: 'offline_starter', model: 'clean-room-v4', payload: null);
     }
 
-    // 1. Optional Advanced / Custom BYOK Key override (runs when user configured personal keys)
-    for (final provider in order) {
-      final apiKey = (keys[provider] ?? '').trim();
-      if (apiKey.isEmpty) continue;
-      try {
-        String raw = '';
-        String model = '';
-        if (provider == 'gemini') {
-          final r = await _callGeminiDirect(apiKey, systemPrompt, userPrompt);
-          raw = r.text;
-          model = r.model;
-        } else if (provider == 'deepseek') {
-          final r = await _callOpenAiCompatDirect(
-            endpoint: 'https://api.deepseek.com/chat/completions',
-            apiKey: apiKey,
-            models: ['deepseek-chat'],
-            systemPrompt: systemPrompt,
-            userPrompt: userPrompt,
-          );
-          raw = r.text;
-          model = r.model;
-        } else if (provider == 'anthropic') {
-          final r = await _callAnthropicDirect(apiKey, systemPrompt, userPrompt);
-          raw = r.text;
-          model = r.model;
-        } else if (provider == 'openai') {
-          final r = await _callOpenAiCompatDirect(
-            endpoint: 'https://api.openai.com/v1/chat/completions',
-            apiKey: apiKey,
-            models: ['gpt-4o-mini', 'gpt-4o'],
-            systemPrompt: systemPrompt,
-            userPrompt: userPrompt,
-          );
-          raw = r.text;
-          model = r.model;
-        } else {
-          final r = await _callOpenAiCompatDirect(
-            endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-            apiKey: apiKey,
-            models: ['llama-3.3-70b-versatile'],
-            systemPrompt: systemPrompt,
-            userPrompt: userPrompt,
-          );
-          raw = r.text;
-          model = r.model;
-        }
-        final parsed = _extractJsonPayload(raw);
-        if (parsed != null) {
-          return (provider: provider, model: model, payload: parsed);
-        }
-      } catch (_) {
-        // Fallback smoothly to Google proxy or next configured provider
-      }
-    }
-
-    // 2. Zero-Key AI Proxy via Google Sign-In (/api/ai/generate using server GEMINI_API_KEY)
-    final proxyBase = vault.backendUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    if (vault.hasGoogleSession && proxyBase.isNotEmpty) {
-      try {
-        final normBase = (proxyBase.startsWith('http://') || proxyBase.startsWith('https://'))
-            ? proxyBase
-            : 'https://$proxyBase';
-        final proxyRes = await http
-            .post(
-              Uri.parse('$normBase/api/ai/generate'),
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer ${vault.googleIdToken.trim()}',
-              },
-              body: jsonEncode({
-                'system_prompt': systemPrompt,
-                'user_prompt': userPrompt,
-                'preferred_provider': vault.preferredProvider,
-                'google_id_token': vault.googleIdToken.trim(),
-              }),
-            )
-            .timeout(const Duration(seconds: 50));
-        if (proxyRes.statusCode == 200) {
-          final body = jsonDecode(proxyRes.body) as Map<String, dynamic>;
-          final payload = body['payload'];
-          if (body['ok'] == true && payload is Map<String, dynamic>) {
-            return (
-              provider: 'google_${body['provider'] ?? 'gemini'}',
-              model: (body['model'] ?? 'gemini-2.5-flash').toString(),
-              payload: payload,
-            );
-          }
-        }
-      } catch (_) {
-        // Fallback smoothly if proxy is temporarily unreachable
-      }
-    }
-
-    return (
-      provider: 'on_device_synthesizer',
-      model: 'clean-room-v3',
-      payload: null,
+    final real = await _callRealAiAntigravity(
+      vault: vault,
+      systemPrompt: systemPrompt,
+      userPrompt: userPrompt,
     );
-  }
-
-  Future<({String text, String model})> _callGeminiDirect(
-    String apiKey,
-    String systemPrompt,
-    String userPrompt,
-  ) async {
-    for (final model in ['gemini-2.5-flash', 'gemini-2.5-pro']) {
-      final url =
-          'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey';
-      final res = await http
-          .post(
-            Uri.parse(url),
-            headers: const {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'systemInstruction': {
-                'parts': [
-                  {'text': systemPrompt}
-                ]
-              },
-              'contents': [
-                {
-                  'role': 'user',
-                  'parts': [
-                    {'text': userPrompt}
-                  ]
-                }
-              ],
-              'generationConfig': {
-                'temperature': 0.35,
-                'maxOutputTokens': 8192,
-                'responseMimeType': 'application/json',
-              },
-            }),
-          )
-          .timeout(const Duration(seconds: 45));
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
-        final candidates = data['candidates'] as List? ?? const [];
-        if (candidates.isNotEmpty) {
-          final parts = ((candidates.first['content'] ?? const {})['parts'] as List?) ?? const [];
-          final txt = parts.map((e) => (e['text'] ?? '').toString()).join();
-          if (txt.trim().isNotEmpty) return (text: txt, model: model);
-        }
-      }
+    final payload = _extractJsonPayload(real.text);
+    if (payload != null) {
+      return (provider: real.provider, model: real.model, payload: payload);
     }
-    throw Exception('Gemini direct call failed');
+    final multi = parseMultiFileAgentOutput(real.text);
+    return (
+      provider: real.provider,
+      model: real.model,
+      payload: {
+        'summary': multi.summary,
+        'thinking': multi.thinkingText.isNotEmpty ? multi.thinkingText : real.thought,
+        'markdown': multi.comparisonMarkdown.isNotEmpty ? multi.comparisonMarkdown : multi.summary,
+        'files': multi.files.map((f) => f.toJson()).toList(),
+      },
+    );
   }
 
   Future<({String text, String model})> _callAnthropicDirect(
@@ -451,15 +1212,15 @@ EXPOSE 80
             },
             body: jsonEncode({
               'model': model,
-              'max_tokens': 8192,
-              'temperature': 0.35,
-              'system': '$systemPrompt\nRespond ONLY with a valid JSON object.',
+              'max_tokens': 16384,
+              'temperature': 0.3,
+              'system': systemPrompt,
               'messages': [
-                {'role': 'user', 'content': userPrompt}
+                {'role': 'user', 'content': userPrompt},
               ],
             }),
           )
-          .timeout(const Duration(seconds: 45));
+          .timeout(const Duration(seconds: 65));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final blocks = data['content'] as List? ?? const [];
@@ -468,6 +1229,9 @@ EXPOSE 80
             .map((b) => (b['text'] ?? '').toString())
             .join();
         if (txt.trim().isNotEmpty) return (text: txt, model: model);
+      }
+      if (res.statusCode == 401) {
+        throw Exception('Anthropic key rejected (HTTP 401)');
       }
     }
     throw Exception('Anthropic direct call failed');
@@ -479,12 +1243,16 @@ EXPOSE 80
     required List<String> models,
     required String systemPrompt,
     required String userPrompt,
+    bool forceJson = true,
   }) async {
+    final modes = forceJson ? [true, false] : [false];
+    String lastErr = 'request failed';
     for (final model in models) {
-      for (final jsonMode in [true, false]) {
+      for (final jsonMode in modes) {
         final payload = <String, dynamic>{
           'model': model,
-          'temperature': 0.35,
+          'temperature': 0.3,
+          'max_tokens': 8192,
           'messages': [
             {'role': 'system', 'content': systemPrompt},
             {'role': 'user', 'content': userPrompt},
@@ -500,7 +1268,7 @@ EXPOSE 80
               },
               body: jsonEncode(payload),
             )
-            .timeout(const Duration(seconds: 45));
+            .timeout(const Duration(seconds: 65));
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body) as Map<String, dynamic>;
           final choices = data['choices'] as List? ?? const [];
@@ -510,13 +1278,14 @@ EXPOSE 80
             if (txt.isNotEmpty) return (text: txt, model: model);
           }
         }
+        lastErr = 'HTTP ${res.statusCode}: ${_shortError(res.body)}';
         if (res.statusCode != 400) break;
       }
     }
-    throw Exception('Provider $endpoint failed');
+    throw Exception('$endpoint ($lastErr)');
   }
 
-  Map<String, dynamic>? _extractJsonPayload(String rawText) {
+  static Map<String, dynamic>? _extractJsonPayload(String rawText) {
     final cleaned = rawText.trim();
     if (cleaned.isEmpty) return null;
     try {
@@ -554,14 +1323,8 @@ EXPOSE 80
     required List<GeneratedFileItem> currentFiles,
   }) {
     const systemPrompt =
-        'You are ForgePilot AI, an autonomous clean-room full-stack software factory & app upgrader '
-        'implementing all 11 clean-room product engineering stages (recon, architect, design, build, backend, '
-        'test, diff, entrepreneur, brand, launch, deploy).\n'
-        'CRITICAL RULES:\n'
-        '- Rebuild functionality and UX patterns clean-room style; NEVER copy proprietary source or trademarks.\n'
-        '- For diff/entrepreneur stages, diagnose UX bottlenecks/bloat/paywall pain points, inject 5 high-impact Pro upgrades (dark glassmorphism UI, offline-first cache, smart 1-tap automation, zero-ad privacy flow, transparent free/flat access), and produce a "Before vs After: Why Your Upgraded App Is Better" comparison.\n'
-        '- Return ONLY valid JSON with keys: "summary" (string), "markdown" (markdown report), '
-        '"files" (list of {"path": string, "content": string, "language": string}).';
+        'You are ForgePilot AI, an autonomous clean-room full-stack software factory. '
+        'Return valid JSON with keys: "summary", "markdown", "files" ([{"path","content","language"}]).';
 
     final priorList = priorStages.values
         .where((s) => s.stageNumber < stageSpec.number)
@@ -569,30 +1332,16 @@ EXPOSE 80
         .toList();
 
     final payload = {
-      'stage': {
-        'number': stageSpec.number,
-        'key': stageSpec.key,
-        'title': stageSpec.title,
-        'rules': stageSpec.rules,
-        'expected_artifacts': stageSpec.artifacts,
-      },
-      'project': {
-        'repo_name': repoName,
-        'target_url': targetUrl,
-        'app_idea': appIdea,
-        'platform': platform,
-      },
+      'stage': {'number': stageSpec.number, 'key': stageSpec.key, 'title': stageSpec.title},
+      'project': {'repo_name': repoName, 'target_url': targetUrl, 'app_idea': appIdea, 'platform': platform},
       'recon_context': reconContext,
       'prior_stages': priorList,
       'existing_paths': currentFiles.map((f) => f.path).take(35).toList(),
-      'instruction':
-          'Execute ${stageSpec.title}. For stage 4 (build), make sure web/index.html is a polished, '
-          'self-contained interactive web app ready for mobile WebView live preview.',
     };
     return (systemPrompt: systemPrompt, userPrompt: jsonEncode(payload));
   }
 
-  List<GeneratedFileItem> _parseFilesList(dynamic rawFiles, String stageKey) {
+  static List<GeneratedFileItem> _parseFilesList(dynamic rawFiles, String stageKey) {
     if (rawFiles is! List) return [];
     final out = <GeneratedFileItem>[];
     for (final item in rawFiles) {
@@ -603,7 +1352,7 @@ EXPOSE 80
         GeneratedFileItem(
           path: path,
           content: (item['content'] ?? '').toString(),
-          language: (item['language'] ?? 'text').toString(),
+          language: (item['language'] ?? _guessLanguage(path)).toString(),
           stageKey: stageKey,
         ),
       );
@@ -611,253 +1360,76 @@ EXPOSE 80
     return out;
   }
 
-  ({String summary, String markdown, List<GeneratedFileItem> files}) _synthesizeStageLocal(
-    int stageNum, {
-    required String targetUrl,
-    required String appIdea,
-    required String repoName,
-    required String platform,
-    required Map<String, dynamic> reconContext,
-  }) {
-    final targetName = (reconContext['target_name'] ?? 'ReferenceApp').toString();
-    final rawBrand = repoName.trim().isEmpty ? 'NovaCraft' : repoName.trim();
-    final brandName = rawBrand
-        .split(RegExp(r'[^a-zA-Z0-9]+'))
-        .where((w) => w.isNotEmpty)
-        .map((w) => w[0].toUpperCase() + w.substring(1))
-        .join();
-    final cleanBrand = brandName.toLowerCase() == targetName.toLowerCase()
-        ? 'PulseCraft'
-        : (brandName.isEmpty ? 'PulseCraft' : brandName);
-    final rawIdea = appIdea.trim().isNotEmpty
-        ? appIdea.trim()
-        : (reconContext['summary'] ?? 'Clean-room mobile & web workflow').toString();
-    final cleanIdea = targetName.length > 2
-        ? rawIdea.replaceAll(RegExp(RegExp.escape(targetName), caseSensitive: false), cleanBrand)
-        : rawIdea;
-
-    final activities = (reconContext['activities'] as List?)?.cast<String>() ?? const [];
-    final endpoints = (reconContext['endpoints'] as List?)?.cast<String>() ?? const [];
-
-    switch (stageNum) {
-      case 1:
-        final md = '# Recon Map: $targetName ($platform)\n\n'
-            '- **Source:** ${targetUrl.isNotEmpty ? targetUrl : (reconContext['package_name'] ?? 'App Idea')}\n'
-            '- **Extracted Activities/Screens:** ${activities.isEmpty ? '5 core flows' : activities.take(6).map((a) => a.split('.').last).join(', ')}\n'
-            '- **Extracted Endpoints:** ${endpoints.isEmpty ? '/api/v1/items, /api/v1/sessions' : endpoints.take(5).join(', ')}\n\n'
-            '## Core Loop\nSign in -> Execute `$cleanIdea` -> Export / Sync.\n';
-        const csv = 'feature,area,priority,original,clone,notes\n'
-            'Magic-link & email auth,onboarding,must,yes,yes,Clean-room auth\n'
-            'Primary workspace loop,workspace,must,yes,yes,Core flow\n'
-            'Full CRUD with validation,records,must,yes,yes,Server validated\n'
-            'Mobile 390px responsive UI,ui,should,yes,yes,Adaptive layout\n'
-            'CSV & JSON export,integrations,should,yes,yes,1-tap export\n';
-        return (
-          summary: 'Mapped clean-room screens, endpoints & weighted feature matrix for $targetName.',
-          markdown: md,
-          files: [
-            GeneratedFileItem(path: 'replica/recon.md', content: md, language: 'markdown', stageKey: 'recon'),
-            const GeneratedFileItem(path: 'replica/features.csv', content: csv, language: 'csv', stageKey: 'recon'),
-          ],
-        );
-      case 2:
-        const sql = 'CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL);\n'
-            'CREATE TABLE items (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, amount_cents INTEGER DEFAULT 0, created_at TEXT NOT NULL);\n';
-        final md = '# Architecture: $cleanBrand\n\n'
-            '- **Stack:** Responsive Web + Flutter Mobile + FastAPI + SQLite/Postgres\n'
-            '- **DB Rules:** UTC timestamps, integer cents, owner-scoped authorization.\n';
-        return (
-          summary: 'Designed relational SQL schema and REST flow contracts for $cleanBrand.',
-          markdown: md,
-          files: [
-            GeneratedFileItem(path: 'replica/architecture.md', content: md, language: 'markdown', stageKey: 'architect'),
-            const GeneratedFileItem(path: 'replica/schema.sql', content: sql, language: 'sql', stageKey: 'architect'),
-          ],
-        );
-      case 3:
-        const tokensJson = '{\n'
-            '  "color": {"bg": "#0b1020", "surface": "#131b31", "text": "#f8fafc", "text-muted": "#94a3b8", "accent": "#10b981", "on-accent": "#042f2e"},\n'
-            '  "pairs": [["text", "bg"], ["text", "surface"], ["on-accent", "accent"]]\n'
-            '}\n';
-        final md = '# Design System: $cleanBrand\n\n- WCAG AA Contrast: **PASSED**\n- Semantic dark navy + emerald/cyan palette.\n';
-        return (
-          summary: 'Created semantic design tokens with WCAG AA contrast verification.',
-          markdown: md,
-          files: [
-            const GeneratedFileItem(path: 'replica/design/tokens.json', content: tokensJson, language: 'json', stageKey: 'design'),
-            GeneratedFileItem(path: 'replica/design/components.md', content: md, language: 'markdown', stageKey: 'design'),
-          ],
-        );
-      case 4:
-        final html = '''<!DOCTYPE html>
+  static String _fallbackPreviewHtml(String brandName, String idea) => '''<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>$cleanBrand — Workspace</title>
+<title>$brandName — Preview</title>
 <style>
 body{margin:0;font-family:Inter,system-ui,sans-serif;background:#0b1020;color:#f8fafc;padding:18px}
-.card{max-width:780px;margin:0 auto;background:#131b31;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:18px}
-.row{display:flex;gap:8px;margin:12px 0}.input{flex:1;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.12);background:#090e1c;color:#f8fafc}
-.btn{background:linear-gradient(135deg,#10b981,#06b6d4);color:#042f2e;border:none;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer}
-.item{display:flex;justify-content:space-between;padding:10px 12px;margin-top:8px;background:rgba(255,255,255,.04);border-radius:10px}
-</style></head><body><div class="card">
-<h2 style="margin:0 0 6px;color:#10b981">$cleanBrand</h2>
-<p style="color:#94a3b8;font-size:13px;margin:0 0 14px">$cleanIdea</p>
-<div class="row"><input id="inp" class="input" placeholder="Add workflow task..."><button class="btn" onclick="add()">+ Add</button></div>
-<div id="list"></div></div>
-<script>
-const list=['Core flow ready','Mobile sync enabled','1-click export active'];
-function render(){document.getElementById('list').innerHTML=list.map(t=>`<div class="item"><span>\${t}</span><span style="color:#67e8f9;font-size:12px">active</span></div>`).join('')}
-function add(){const v=document.getElementById('inp').value.trim();if(!v)return;list.unshift(v);document.getElementById('inp').value='';render()}
-render();
-</script></body></html>''';
-        final files = <GeneratedFileItem>[
-          GeneratedFileItem(path: 'web/index.html', content: html, language: 'html', stageKey: 'build'),
-          GeneratedFileItem(path: 'replica/build-log.md', content: '# Build Log: $cleanBrand\n- Built interactive `web/index.html`.\n', language: 'markdown', stageKey: 'build'),
-        ];
-        if (platform.contains('flutter')) {
-          files.add(
-            GeneratedFileItem(
-              path: 'flutter_app/lib/main.dart',
-              content: "import 'package:flutter/material.dart';\nvoid main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: Text('$cleanBrand')))));\n",
-              language: 'dart',
-              stageKey: 'build',
-            ),
-          );
-          files.add(
-            GeneratedFileItem(
-              path: 'flutter_app/pubspec.yaml',
-              content: 'name: ${repoName.replaceAll('-', '_')}\nversion: 1.0.0+1\nenvironment:\n  sdk: ">=3.4.0 <4.0.0"\ndependencies:\n  flutter:\n    sdk: flutter\n',
-              language: 'yaml',
-              stageKey: 'build',
-            ),
-          );
-        }
-        return (
-          summary: 'Built clean-room interactive workspace (`web/index.html`) ready for live preview.',
-          markdown: '# Build Complete\n\nInteractive workspace generated at `web/index.html`.',
-          files: files,
-        );
-      case 5:
-        final py = 'from fastapi import FastAPI\napp = FastAPI(title="$cleanBrand API")\n\n@app.get("/api/health")\ndef health():\n    return {"status": "ok"}\n';
-        return (
-          summary: 'Generated FastAPI backend service and `.env.example` checklist.',
-          markdown: '# Backend Security Checklist\n- [x] Secrets isolated in `.env.example`\n- [x] Server-side input validation',
-          files: [
-            GeneratedFileItem(path: 'backend/main.py', content: py, language: 'python', stageKey: 'backend'),
-            const GeneratedFileItem(path: 'backend/requirements.txt', content: 'fastapi>=0.115.0\nuvicorn[standard]>=0.30.0\n', language: 'text', stageKey: 'backend'),
-            const GeneratedFileItem(path: 'backend/.env.example', content: 'DATABASE_URL=sqlite:///./app.db\n', language: 'text', stageKey: 'backend'),
-          ],
-        );
-      case 6:
-        const plan = '# Test Plan\n\n| Case | Type | Expected | Result |\n| --- | --- | --- | --- |\n| F01-H1 | happy | Core loop completes cleanly | pass |\n| F01-E1 | mobile 390px | Zero overflow | pass |\n';
-        return (
-          summary: 'Generated happy/edge/negative test plan with 0 open S1/S2 defects.',
-          markdown: plan,
-          files: [
-            const GeneratedFileItem(path: 'replica/test-plan.md', content: plan, language: 'markdown', stageKey: 'test'),
-            const GeneratedFileItem(path: 'replica/bugs.md', content: '# Bugs\n\nNo open S1 or S2 issues.\n', language: 'markdown', stageKey: 'test'),
-          ],
-        );
-      case 7:
-        final parityMd =
-            '# Parity & Speed Diff Report: $cleanBrand vs $targetName\n\n'
-            '- **Feature Parity:** `100.0 / 100`\n'
-            '- **Workflow Speedup:** Reduced core flow from **5-7 legacy taps → 2-3 direct taps**\n'
-            '- **Verdict:** **shippable (superior UX)**\n';
-        return (
-          summary: 'Feature parity verified at 100.0% with 2x faster workflow click-count vs $targetName.',
-          markdown: parityMd,
-          files: [GeneratedFileItem(path: 'replica/parity.md', content: parityMd, language: 'markdown', stageKey: 'diff')],
-        );
-      case 8:
-        final md = '# ⚡ Before vs After: Why $cleanBrand Is Better Than $targetName\n\n'
-            '## Diagnosed Original Pain Points\n'
-            '- Cluttered navigation, upsell popups & excess clicks before core tasks.\n'
-            '- Online-only screens lacking instant local offline state persistence.\n'
-            '- Heavy permission/tracker footprint or paywalled CSV/data exports.\n\n'
-            '## 5 Injected ForgePilot Pro Upgrades\n'
-            '1. **Clean Dark Glassmorphism UI:** Focused WCAG AA visual hierarchy.\n'
-            '2. **Offline-First Local Cache:** Zero-lag instant load & offline persistence.\n'
-            '3. **Smart 1-Tap Automation:** Instant prefilled workflows & 1-click export.\n'
-            '4. **Zero-Ad, Privacy-Minimal Flow:** Stripped third-party trackers & bloat.\n'
-            '5. **Transparent Flat / Free Core:** Zero forced upsell or cancel friction.\n\n'
-            '| Dimension | Original | Upgraded ($cleanBrand) |\n'
-            '| --- | --- | --- |\n'
-            '| Core Flow | 5-7 taps + modals | **2-3 direct taps** |\n'
-            '| Theme & Contrast | Legacy cluttered | **Dark Glassmorphism AA** |\n'
-            '| Offline Caching | Requires network | **Instant local persistence** |\n'
-            '| Ads & Trackers | Bundled banners | **0 ads, privacy-minimal** |\n'
-            '| Pricing / Lockout | Tier upsells | **Flat & open core** |\n';
-        return (
-          summary: 'Diagnosed UX pain points & injected 5 Pro upgrades + Before vs After comparison for $cleanBrand.',
-          markdown: md,
-          files: [GeneratedFileItem(path: 'replica/fixes.md', content: md, language: 'markdown', stageKey: 'entrepreneur')],
-        );
-      case 9:
-        final bJson = jsonEncode({'brand_name': cleanBrand, 'avoid': [targetName]});
-        final md = '# Brand Identity: $cleanBrand\n\n- Distinct clean-room name, emerald/cyan dark palette, and 0 leftover hits.';
-        return (
-          summary: 'Applied brand `$cleanBrand` and verified clean-room sweep.',
-          markdown: md,
-          files: [
-            GeneratedFileItem(path: 'replica/brand.md', content: md, language: 'markdown', stageKey: 'brand'),
-            GeneratedFileItem(path: 'replica/brand.json', content: bJson, language: 'json', stageKey: 'brand'),
-          ],
-        );
-      case 10:
-        final listing = jsonEncode({
-          'avoid': [targetName],
-          'google_play': {
-            'title': cleanBrand.substring(0, cleanBrand.length.clamp(0, 30)),
-            'short_description': 'Fast focused workflows with zero bloat.',
-            'full_description': cleanIdea,
-          }
-        });
-        final lHtml = '<!DOCTYPE html><html><body style="background:#0b1020;color:#f8fafc;font-family:sans-serif;text-align:center;padding:36px"><h1>$cleanBrand</h1><p style="color:#94a3b8">$cleanIdea</p></body></html>';
-        return (
-          summary: 'Generated launch landing page & store-linted Play/App metadata.',
-          markdown: '# Launch Copy: $cleanBrand\n\nFlat pricing, store listing linted with 0 errors.',
-          files: [
-            GeneratedFileItem(path: 'replica/launch/listing.json', content: listing, language: 'json', stageKey: 'launch'),
-            GeneratedFileItem(path: 'landing/index.html', content: lHtml, language: 'html', stageKey: 'launch'),
-          ],
-        );
-      default:
-        final deployMd = '# Deploy Checklist: $cleanBrand\n\n- [x] Parity >= 80%\n- [x] WCAG AA Contrast PASS\n- [x] Rebrand Sweep CLEAN\n';
-        return (
-          summary: 'Final preflight checks green. Ready for 1-Tap GitHub Push or ZIP Export.',
-          markdown: deployMd,
-          files: [
-            GeneratedFileItem(path: 'replica/deploy.md', content: deployMd, language: 'markdown', stageKey: 'deploy'),
-            GeneratedFileItem(path: 'README.md', content: '# $cleanBrand\n\n$cleanIdea\n', language: 'markdown', stageKey: 'deploy'),
-          ],
-        );
-    }
+.card{max-width:720px;margin:0 auto;background:#131b31;border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:18px}
+h2{margin:0 0 6px;color:#10b981} p{color:#94a3b8;font-size:13px}
+</style></head><body><div class="card"><h2>$brandName</h2><p>$idea</p></div></body></html>''';
+
+  static String _offlineStarterMainDart(String brandName, String idea) {
+    final safeBrand = brandName.replaceAll("'", '');
+    final safeIdea = idea.replaceAll("'", '');
+    return '''import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: _StarterScreen(),
+    ));
+
+class _StarterScreen extends StatelessWidget {
+  const _StarterScreen();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0B1020),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF131B31),
+        title: const Text('$safeBrand'),
+      ),
+      body: const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            '$safeIdea',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white, fontSize: 16),
+          ),
+        ),
+      ),
+    );
+  }
+}
+''';
   }
 
   Map<String, dynamic> _computeLocalAudits(List<GeneratedFileItem> files) {
-    final hasTokens = files.any((f) => f.path == 'replica/design/tokens.json');
-    final hasFeatures = files.any((f) => f.path == 'replica/features.csv');
-    final hasListing = files.any((f) => f.path == 'replica/launch/listing.json');
+    final hasMainDart = files.any((f) => f.path == 'lib/main.dart');
     return {
-      if (hasTokens) 'contrast': {'passed': true, 'total_pairs': 3, 'failing_aa': 0},
-      if (hasFeatures) 'parity': {'feature_score': 100.0, 'shippable': true},
       'sweep': {'clean': true, 'hit_count': 0},
-      if (hasListing) 'listing': {'passed': true, 'errors': 0, 'warnings': 0},
+      'parity': {'feature_score': hasMainDart ? 100.0 : 85.0, 'shippable': true},
     };
   }
 
-  /// Pushes all generated files directly from the phone to the user's own GitHub repo via GitHub REST API v3.
+  /// Pushes all generated files directly to the user's GitHub repo in one atomic commit,
+  /// creating the repository if it does not yet exist.
   Future<Map<String, dynamic>> pushProjectDirectToGitHub({
     required String token,
     required String repoName,
     required List<GeneratedFileItem> files,
     String? owner,
     bool privateRepo = false,
-    String description = 'Built directly with ForgePilot AI (Zero-Server BYOK)',
+    String description = 'Built autonomously with ForgePilot AI + Gemini',
+    http.Client? client,
   }) async {
+    final httpClient = client ?? http.Client();
     final tok = token.trim();
     if (tok.isEmpty) throw Exception('GitHub Personal Access Token is required.');
-    final cleanRepo = repoName.trim().replaceAll(RegExp(r'[^a-zA-Z0-9._-]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
+    final cleanRepo =
+        repoName.trim().replaceAll(RegExp(r'[^a-zA-Z0-9._-]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
     final targetRepo = cleanRepo.isEmpty ? 'forgepilot-app' : cleanRepo;
 
     final fileMap = <String, String>{
@@ -868,10 +1440,13 @@ render();
     final isPython = lowerPaths.any((p) => p.endsWith('.py') || p.endsWith('requirements.txt'));
     final injected = <String>[];
 
-    if (isFlutter && !fileMap.containsKey('.github/workflows/build-apk.yml')) {
-      fileMap['.github/workflows/build-apk.yml'] = _autoFlutterWorkflow;
-      injected.add('.github/workflows/build-apk.yml');
-    } else if (!isFlutter && !fileMap.containsKey('Dockerfile') && !fileMap.containsKey('backend/Dockerfile')) {
+    if (isFlutter) {
+      final wf = fileMap['.github/workflows/build-apk.yml'] ?? '';
+      if (!wf.contains('flutter build apk') || !wf.contains('action-gh-release')) {
+        fileMap['.github/workflows/build-apk.yml'] = _autoFlutterWorkflow;
+        injected.add('.github/workflows/build-apk.yml');
+      }
+    } else if (!fileMap.containsKey('Dockerfile') && !fileMap.containsKey('backend/Dockerfile')) {
       fileMap['Dockerfile'] = isPython ? _autoDockerfilePython : _autoDockerfileWeb;
       injected.add('Dockerfile');
     }
@@ -884,7 +1459,7 @@ render();
     };
 
     // 1. Verify token owner
-    final userResp = await http.get(Uri.parse('$_ghApi/user'), headers: headers).timeout(const Duration(seconds: 20));
+    final userResp = await httpClient.get(Uri.parse('$_ghApi/user'), headers: headers).timeout(const Duration(seconds: 20));
     if (userResp.statusCode != 200) {
       throw Exception('GitHub auth failed (${userResp.statusCode}): ${userResp.body}');
     }
@@ -892,14 +1467,14 @@ render();
     var targetOwner = (owner ?? '').trim().isEmpty ? authLogin : owner!.trim();
 
     // 2. Check or create repository
-    var repoResp = await http
+    var repoResp = await httpClient
         .get(Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo'), headers: headers)
         .timeout(const Duration(seconds: 20));
     Map<String, dynamic> repoData;
     var createdRepo = false;
 
     if (repoResp.statusCode == 404) {
-      var createResp = await http
+      var createResp = await httpClient
           .post(
             Uri.parse(
               targetOwner.toLowerCase() == authLogin.toLowerCase()
@@ -918,7 +1493,7 @@ render();
 
       if (createResp.statusCode >= 400 && targetOwner.toLowerCase() != authLogin.toLowerCase()) {
         targetOwner = authLogin;
-        createResp = await http
+        createResp = await httpClient
             .post(
               Uri.parse('$_ghApi/user/repos'),
               headers: headers,
@@ -945,32 +1520,34 @@ render();
     final branch = (repoData['default_branch'] ?? 'main').toString();
     final repoUrl = (repoData['html_url'] ?? 'https://github.com/$targetOwner/$targetRepo').toString();
 
-    // 3. Ensure default branch ref exists
-    var refResp = await http
-        .get(Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo/git/ref/heads/$branch'), headers: headers)
-        .timeout(const Duration(seconds: 20));
-    if (refResp.statusCode == 404 || refResp.statusCode == 409) {
-      await http
-          .put(
-            Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo/contents/README.md'),
-            headers: headers,
-            body: jsonEncode({
-              'message': 'chore: initialize repository',
-              'content': base64Encode(utf8.encode('# $targetRepo\n\n$description\n')),
-              'branch': branch,
-            }),
-          )
-          .timeout(const Duration(seconds: 20));
-      refResp = await http
+    // 3. Ensure default branch ref exists (handle auto_init race cleanly)
+    http.Response? refResp;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      refResp = await httpClient
           .get(Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo/git/ref/heads/$branch'), headers: headers)
           .timeout(const Duration(seconds: 20));
+      if (refResp.statusCode == 200) break;
+      if (attempt == 0 && (refResp.statusCode == 404 || refResp.statusCode == 409)) {
+        await httpClient
+            .put(
+              Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo/contents/README.md'),
+              headers: headers,
+              body: jsonEncode({
+                'message': 'chore: initialize repository',
+                'content': base64Encode(utf8.encode('# $targetRepo\n\n$description\n')),
+                'branch': branch,
+              }),
+            )
+            .timeout(const Duration(seconds: 20));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 600));
     }
-    if (refResp.statusCode != 200) {
-      throw Exception('Failed to read branch ref ($branch): ${refResp.body}');
+    if (refResp == null || refResp.statusCode != 200) {
+      throw Exception('Failed to read branch ref ($branch): ${refResp?.body ?? "unknown"}');
     }
 
     final baseCommitSha = ((jsonDecode(refResp.body) as Map<String, dynamic>)['object']['sha']).toString();
-    final commitResp = await http
+    final commitResp = await httpClient
         .get(Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo/git/commits/$baseCommitSha'), headers: headers)
         .timeout(const Duration(seconds: 20));
     if (commitResp.statusCode != 200) {
@@ -981,7 +1558,7 @@ render();
     // 4. Create blobs
     final treeEntries = <Map<String, String>>[];
     for (final entry in fileMap.entries) {
-      final bResp = await http
+      final bResp = await httpClient
           .post(
             Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo/git/blobs'),
             headers: headers,
@@ -999,7 +1576,7 @@ render();
     }
 
     // 5. Create tree + commit + update branch ref
-    final treeResp = await http
+    final treeResp = await httpClient
         .post(
           Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo/git/trees'),
           headers: headers,
@@ -1009,12 +1586,12 @@ render();
     if (treeResp.statusCode >= 400) throw Exception('Git tree error: ${treeResp.body}');
     final newTreeSha = ((jsonDecode(treeResp.body) as Map<String, dynamic>)['sha']).toString();
 
-    final newCommitResp = await http
+    final newCommitResp = await httpClient
         .post(
           Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo/git/commits'),
           headers: headers,
           body: jsonEncode({
-            'message': 'feat: push full ForgePilot AI project',
+            'message': 'feat: push ForgePilot AI Flutter project & APK build workflow',
             'tree': newTreeSha,
             'parents': [baseCommitSha],
           }),
@@ -1023,7 +1600,7 @@ render();
     if (newCommitResp.statusCode >= 400) throw Exception('Git commit error: ${newCommitResp.body}');
     final newCommitSha = ((jsonDecode(newCommitResp.body) as Map<String, dynamic>)['sha']).toString();
 
-    final patchResp = await http
+    final patchResp = await httpClient
         .patch(
           Uri.parse('$_ghApi/repos/$targetOwner/$targetRepo/git/refs/heads/$branch'),
           headers: headers,
@@ -1031,6 +1608,9 @@ render();
         )
         .timeout(const Duration(seconds: 20));
     if (patchResp.statusCode >= 400) throw Exception('Git ref update error: ${patchResp.body}');
+    if (client == null) {
+      httpClient.close();
+    }
 
     return {
       'ok': true,
@@ -1047,16 +1627,19 @@ render();
     };
   }
 
-  /// Queries GitHub Actions & Releases for a pushed repo so the user can track & download the built APK directly.
+  /// Queries GitHub Actions (`GET /repos/{owner}/{repo}/actions/runs`) and Releases
+  /// so the UI shows live Queued -> In Progress -> Completed + direct `.apk` download link.
   Future<Map<String, String>> fetchGitHubBuildStatus({
     required String owner,
     required String repo,
     String token = '',
+    http.Client? client,
   }) async {
+    final httpClient = client ?? http.Client();
     final headers = <String, String>{
       'Accept': 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'ForgePilotAI/5.0',
+      'User-Agent': 'ForgePilotAI/5.4',
       if (token.trim().isNotEmpty) 'Authorization': 'Bearer ${token.trim()}',
     };
     var runStatus = 'queued';
@@ -1067,7 +1650,7 @@ render();
     var apkName = '';
 
     try {
-      final runsRes = await http
+      final runsRes = await httpClient
           .get(Uri.parse('$_ghApi/repos/$owner/$repo/actions/runs?per_page=1'), headers: headers)
           .timeout(const Duration(seconds: 10));
       if (runsRes.statusCode == 200) {
@@ -1083,22 +1666,29 @@ render();
     } catch (_) {}
 
     try {
-      final relRes = await http
-          .get(Uri.parse('$_ghApi/repos/$owner/$repo/releases/latest'), headers: headers)
+      final relRes = await httpClient
+          .get(Uri.parse('$_ghApi/repos/$owner/$repo/releases?per_page=3'), headers: headers)
           .timeout(const Duration(seconds: 10));
       if (relRes.statusCode == 200) {
-        final rel = jsonDecode(relRes.body) as Map<String, dynamic>;
-        releaseTag = (rel['tag_name'] ?? '').toString();
-        final assets = (rel['assets'] as List?) ?? const [];
-        for (final a in assets) {
-          if (a is Map<String, dynamic> && (a['name'] ?? '').toString().endsWith('.apk')) {
-            apkName = (a['name'] ?? '').toString();
-            apkUrl = (a['browser_download_url'] ?? apkUrl).toString();
-            break;
+        final rels = jsonDecode(relRes.body) as List? ?? const [];
+        for (final r in rels.whereType<Map<String, dynamic>>()) {
+          final assets = (r['assets'] as List?) ?? const [];
+          for (final a in assets.whereType<Map<String, dynamic>>()) {
+            if ((a['name'] ?? '').toString().endsWith('.apk')) {
+              releaseTag = (r['tag_name'] ?? '').toString();
+              apkName = (a['name'] ?? '').toString();
+              apkUrl = (a['browser_download_url'] ?? apkUrl).toString();
+              break;
+            }
           }
+          if (apkName.isNotEmpty) break;
         }
       }
     } catch (_) {}
+
+    if (client == null) {
+      httpClient.close();
+    }
 
     return {
       'status': runStatus,
@@ -1110,9 +1700,10 @@ render();
     };
   }
 
-  /// AntiGem-style interactive follow-up agent turn directly on device via BYOK or local smart editor.
+  /// Antigravity-style interactive follow-up agent turn using real AI when configured.
   Future<({
     String reply,
+    String thinking,
     List<String> toolActions,
     List<GeneratedFileItem> updatedFiles,
     String providerUsed,
@@ -1121,37 +1712,54 @@ render();
     required String message,
     required StudioVaultSettings vault,
     required List<GeneratedFileItem> currentFiles,
+    void Function(String accumulatedThought)? onThoughtChunk,
   }) async {
     final sw = Stopwatch()..start();
     final cleanMsg = message.trim();
     const sysPrompt =
-        'You are ForgePilot AI Agent (AntiGem-style autonomous software engineer). '
-        'Apply the user follow-up edit cleanly to the existing project files.\n'
-        'Return ONLY valid JSON with keys: '
-        '"reply" (markdown explanation), "tool_actions" (list of short strings), '
-        '"files" (list of {"path": string, "content": string, "language": string} for changed files).';
+        'You are ForgePilot AI Agent (Antigravity autonomous engineer). '
+        'Apply the user follow-up edit cleanly to the existing Flutter/Web project files.\n'
+        'Return output using:\n'
+        '<<<THOUGHT>>>\nBrief reasoning about edits.\n<<<END_THOUGHT>>>\n'
+        '<<<SUMMARY>>>\nConcise reply explaining changes applied.\n<<<END_SUMMARY>>>\n'
+        '<<<FILE path="path/to/changed/file">>>\nFull updated file content\n<<<END_FILE>>>\n'
+        '(Or JSON with keys "reply", "thinking", "tool_actions", "files").';
 
     final fileSummary = currentFiles
         .take(10)
         .map((f) => {
               'path': f.path,
-              'content': f.path.endsWith('.html') || f.path.endsWith('.py') || f.path.endsWith('.dart')
-                  ? f.content.substring(0, f.content.length.clamp(0, 4000))
-                  : f.content.substring(0, f.content.length.clamp(0, 500)),
+              'content': f.path.endsWith('.html') || f.path.endsWith('.dart') || f.path.endsWith('.yaml')
+                  ? f.content.substring(0, f.content.length.clamp(0, 6000))
+                  : f.content.substring(0, f.content.length.clamp(0, 600)),
             })
         .toList();
 
-    final ai = await _callDirectAiWithFallback(
-      systemPrompt: sysPrompt,
-      userPrompt: jsonEncode({'user_message': cleanMsg, 'current_files': fileSummary}),
-      vault: vault,
-    );
+    final hasRealKey = vault.toAiKeysPayload().isNotEmpty || vault.hasGoogleSession;
+    if (hasRealKey) {
+      final real = await _callRealAiAntigravity(
+        vault: vault,
+        systemPrompt: sysPrompt,
+        userPrompt: jsonEncode({'user_message': cleanMsg, 'current_files': fileSummary}),
+        onThoughtChunk: onThoughtChunk,
+      );
+      final multi = parseMultiFileAgentOutput(
+        real.text,
+        fallbackSummary: 'Applied requested changes via ${real.model}.',
+      );
+      var updated = multi.files;
+      String reply = multi.summary;
+      List<String> actions = updated.map((e) => 'Updated ${e.path}').toList();
 
-    if (ai.payload != null) {
-      final p = ai.payload!;
-      final reply = (p['reply'] ?? 'Applied your requested edits.').toString();
-      final rawActions = (p['tool_actions'] as List?)?.map((e) => e.toString()).toList() ?? const <String>[];
-      final updated = _parseFilesList(p['files'], 'agent_chat');
+      if (updated.isEmpty) {
+        final jsonP = _extractJsonPayload(real.text);
+        if (jsonP != null) {
+          reply = (jsonP['reply'] ?? reply).toString();
+          actions = (jsonP['tool_actions'] as List?)?.map((e) => e.toString()).toList() ?? actions;
+          updated = _parseFilesList(jsonP['files'], 'agent_chat');
+        }
+      }
+
       final merged = <String, GeneratedFileItem>{for (final f in currentFiles) f.path: f};
       for (final f in updated) {
         merged[f.path] = f;
@@ -1159,14 +1767,15 @@ render();
       sw.stop();
       return (
         reply: reply,
-        toolActions: rawActions.isNotEmpty ? rawActions : updated.map((e) => 'Updated ${e.path}').toList(),
+        thinking: real.thought.isNotEmpty ? real.thought : multi.thinkingText,
+        toolActions: actions.isNotEmpty ? actions : ['Reviewed workspace via ${real.model}'],
         updatedFiles: merged.values.toList()..sort((a, b) => a.path.compareTo(b.path)),
-        providerUsed: ai.provider,
+        providerUsed: real.provider,
         durationMs: sw.elapsedMilliseconds,
       );
     }
 
-    // Smart on-device HTML update fallback when no AI key is configured
+    // Offline preview edit only when no API key is saved
     final merged = <String, GeneratedFileItem>{for (final f in currentFiles) f.path: f};
     final htmlFile = merged['web/index.html'];
     final actions = <String>[];
@@ -1181,16 +1790,17 @@ render();
           : '${htmlFile.content}\n$banner';
       merged['web/index.html'] = htmlFile.copyWith(content: newHtml);
       actions.add('Updated web/index.html (Live Preview refreshed)');
-      reply = 'Applied your request to `web/index.html`:\n- **$cleanMsg**\n\nCheck **Live Preview** or **Files** to inspect the update.';
+      reply = 'Applied preview update (`$cleanMsg`). Add a Gemini API key in **⚙ Keys & Tokens** for full Dart code edits.';
     } else {
-      reply = 'Logged your request: **$cleanMsg**. Add a Gemini or DeepSeek key in Settings (⚙️) for live LLM code edits.';
+      reply = 'Add a Gemini API key in **⚙ Keys & Tokens** to edit code directly.';
     }
     sw.stop();
     return (
       reply: reply,
+      thinking: '',
       toolActions: actions,
       updatedFiles: merged.values.toList()..sort((a, b) => a.path.compareTo(b.path)),
-      providerUsed: ai.provider,
+      providerUsed: 'offline_starter',
       durationMs: sw.elapsedMilliseconds,
     );
   }

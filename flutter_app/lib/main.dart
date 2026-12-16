@@ -81,6 +81,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   final _chatCtrl = TextEditingController();
   final SpeechToText _speech = SpeechToText();
   StreamSubscription<OAuthDeepLinkResult>? _oauthSub;
+  Timer? _actionsPollTimer;
 
   late TabController _tabController;
   StudioVaultSettings _settings = StudioVaultSettings.defaults();
@@ -98,7 +99,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   );
 
   List<SkillStageSpec> _skills = kDefault11Stages;
-  String _otaVersion = '5.2.1';
+  String _otaVersion = '5.4.0';
   AppReleaseUpdateInfo? _pendingApkUpdate;
   bool _downloadingUpdate = false;
   double _updateDownloadProgress = 0.0;
@@ -137,6 +138,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   @override
   void dispose() {
+    _actionsPollTimer?.cancel();
     _oauthSub?.cancel();
     _oauth.dispose();
     VoiceReadAloudService.instance.stop();
@@ -1053,25 +1055,29 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
   }
 
-  Future<void> _runFull11StagePipeline({ApkExtractedMetadata? apkMeta}) async {
+  Future<void> _runFull11StagePipeline({
+    ApkExtractedMetadata? apkMeta,
+    bool autoPush = true,
+  }) async {
     if (_remoteConfig.killSwitch) {
       _toast('App updates paused by Owner OTA Kill Switch.', isError: true);
       return;
     }
     if (_targetCtrl.text.trim().isEmpty) {
-      _toast('Enter a URL, describe your app idea, or pick an installed app / APK.', isError: true);
+      _toast('Enter a URL, package ID (e.g. com.chess), or app idea.', isError: true);
       return;
     }
 
     final parsed = _parseTargetInput();
     final runTag = DateTime.now().millisecondsSinceEpoch;
     final usedApk = apkMeta ?? _extractedApkMeta;
+    final thoughtCardId = 'thought_$runTag';
 
     setState(() {
       _runningAll = true;
       _usedRealAiInCurrentProject = false;
       _agentCompletedCount = 0;
-      _agentStatusLabel = 'Starting 11-stage autonomous ForgePilot pipeline...';
+      _agentStatusLabel = 'Thinking & inspecting target app...';
       _tabController.animateTo(0);
       _appendOrUpdateFeedItem(
         AgentFeedItem(
@@ -1095,14 +1101,33 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           ),
         );
       }
+      _appendOrUpdateFeedItem(
+        AgentFeedItem(
+          id: thoughtCardId,
+          kind: AgentFeedKind.thought,
+          title: '💭 Thinking...',
+          subtitle: 'Analyzing target & architecting complete Flutter project...',
+          markdown: 'Inspecting target context & preparing real AI architecture...',
+          status: 'running',
+          expanded: true,
+        ),
+      );
     });
 
+    var generatedOk = false;
     try {
-      var finalProvider = 'on_device_synthesizer';
+      var finalProvider = 'offline_starter';
+      var finalModel = '';
+      var beforeAfterMd = '';
+      var buildSummary = '';
       final effectiveVault = _effectiveVault;
       final backend = _effectiveBackendUrl;
-      if (_health.online && backend.isNotEmpty) {
-        setState(() => _agentStatusLabel = 'Executing 11 stages via Backend Server...');
+      final useDirectAntigravity = effectiveVault.toAiKeysPayload().isNotEmpty ||
+          !_health.online ||
+          backend.isEmpty;
+
+      if (!useDirectAntigravity && _health.online && backend.isNotEmpty) {
+        setState(() => _agentStatusLabel = 'Executing via Backend AI Server...');
         final res = await _api.runFullPipeline(
           backendUrl: backend,
           vault: effectiveVault,
@@ -1120,140 +1145,141 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             final title = (s['stage_title'] ?? 'Stage $numStage').toString();
             final summary = (s['summary'] ?? '').toString();
             final md = (s['markdown_output'] ?? summary).toString();
-            final prov = (s['provider_used'] ?? 'railway').toString();
+            final prov = (s['provider_used'] ?? 'backend').toString();
             final dur = (s['duration_ms'] as num?)?.toInt() ?? 0;
             finalProvider = prov;
-            final stageDiffPath = numStage == 4
-                ? 'web/index.html'
-                : (numStage == 5 ? 'backend/main.py' : (numStage == 8 ? 'replica/fixes.md' : ''));
             _appendOrUpdateFeedItem(
               AgentFeedItem(
                 id: 'stage_${runTag}_$numStage',
                 kind: AgentFeedKind.toolStep,
-                title: '✅ Stage $numStage/11 ${_shortStageName(title)}',
+                title: '✅ ${_shortStageName(title)}',
                 subtitle: summary,
                 markdown: md,
                 provider: prov,
                 status: 'done',
                 durationMs: dur,
-                diffFilePath: stageDiffPath,
               ),
             );
           }
-          _agentCompletedCount = 11;
+          _appendOrUpdateFeedItem(
+            AgentFeedItem(
+              id: thoughtCardId,
+              kind: AgentFeedKind.thought,
+              title: '💭 Thought',
+              markdown: 'Completed backend generation cleanly.',
+              status: 'done',
+              expanded: false,
+            ),
+          );
+          _agentCompletedCount = stageList.length;
           _previewReloadToken++;
         });
       } else {
-        final directRes = await _directEngine.runAllStagesDirect(
-          skills: _skills,
+        final agentSw = Stopwatch()..start();
+        final res = await _directEngine.runAntigravityAgentBuild(
           vault: effectiveVault,
           targetUrl: parsed.targetUrl,
           appIdea: parsed.appIdea,
           repoName: _repoCtrl.text.trim(),
           platform: _selectedPlatform,
           apkMeta: usedApk,
-          onStageComplete: (stageNum, spec, result, files, audits) {
+          onThinkingDelta: (thoughtText, done) {
             if (!mounted) return;
-            finalProvider = result.providerUsed;
-            final warn = (audits['sweep'] is Map && (audits['sweep'] as Map)['clean'] == false);
-            final stageDiffPath = stageNum == 4
-                ? 'web/index.html'
-                : (stageNum == 5 ? 'backend/main.py' : (stageNum == 8 ? 'replica/fixes.md' : ''));
             setState(() {
-              _files = files;
-              _agentCompletedCount = stageNum;
-              _agentStatusLabel = '${spec.title} complete via ${result.providerUsed}';
-              _syncSelectedPaths();
+              _agentStatusLabel = done ? 'Code generation complete' : '💭 Thinking live...';
               _appendOrUpdateFeedItem(
                 AgentFeedItem(
-                  id: 'stage_${runTag}_$stageNum',
-                  kind: warn ? AgentFeedKind.warning : AgentFeedKind.toolStep,
-                  title: '${warn ? "⚠️" : "✅"} Stage $stageNum/11 ${spec.shortLabel} — ${files.length} files',
-                  subtitle: result.summary,
-                  markdown: result.markdownOutput,
-                  provider: result.providerUsed,
-                  status: warn ? 'warning' : 'done',
-                  durationMs: result.durationMs,
-                  diffFilePath: stageDiffPath,
+                  id: thoughtCardId,
+                  kind: AgentFeedKind.thought,
+                  title: done ? '💭 Thought' : '💭 Thinking...',
+                  subtitle: thoughtText.split('\n').first,
+                  markdown: thoughtText,
+                  status: done ? 'done' : 'running',
+                  durationMs: done ? agentSw.elapsedMilliseconds : 0,
+                  expanded: !done ? true : true,
                 ),
               );
-              if (stageNum == 4 || stageNum == 10 || stageNum == 11) {
-                _previewReloadToken++;
-              }
+            });
+          },
+          onToolBadge: (id, title, subtitle, status,
+              {filePath = '', markdown = '', provider = '', durationMs = 0}) {
+            if (!mounted) return;
+            setState(() {
+              if (status == 'done') _agentCompletedCount++;
+              _agentStatusLabel = '$title — $subtitle';
+              _appendOrUpdateFeedItem(
+                AgentFeedItem(
+                  id: '${id}_$runTag',
+                  kind: AgentFeedKind.toolStep,
+                  title: title,
+                  subtitle: subtitle,
+                  markdown: markdown,
+                  provider: provider,
+                  status: status,
+                  durationMs: durationMs,
+                  diffFilePath: filePath,
+                ),
+              );
+            });
+          },
+          onFilesProgress: (partialFiles) {
+            if (!mounted) return;
+            setState(() {
+              _files = partialFiles;
+              _syncSelectedPaths();
+              _previewReloadToken++;
             });
           },
         );
+        agentSw.stop();
+        finalProvider = res.provider;
+        finalModel = res.model;
+        beforeAfterMd = res.comparisonMarkdown;
+        buildSummary = res.summary;
         if (mounted) {
           setState(() {
-            _files = directRes.files;
+            _files = res.files;
+            _syncSelectedPaths();
             _previewReloadToken++;
           });
         }
       }
 
-      // Smart Wallet Guard: track whether a real AI provider ran, but deduct ₹0 during build/preview!
-      final usedRealAi = finalProvider != 'on_device_synthesizer' && finalProvider != 'local_pro_engine';
+      generatedOk = _files.isNotEmpty;
+      final usedRealAi = finalProvider != 'on_device_synthesizer' &&
+          finalProvider != 'local_pro_engine' &&
+          finalProvider != 'offline_starter';
       _usedRealAiInCurrentProject = usedRealAi;
 
-      final fixesFile = _files.where((f) => f.path == 'replica/fixes.md').toList();
-      final beforeAfterMd = fixesFile.isNotEmpty
-          ? fixesFile.first.content
-          : '# ⚡ Before vs After: Why Your Upgraded App Is Better\n\n'
-              '- **Cleaner Dark Glassmorphism UI** (WCAG AA contrast)\n'
-              '- **Offline-First Local Cache** (zero spinner lag)\n'
-              '- **Smart 1-Tap Automation** & 1-click export\n'
-              '- **Privacy-Minimal & Zero Ads/Bloat**\n'
-              '- **Flat / Free Core Workflow** (removed paywall friction)';
-
-      final fileListMd = _files.take(12).map((f) => '- `${f.path}`').join('\n');
-      final extraFilesNote = _files.length > 12 ? '\n- ...and ${_files.length - 12} more files' : '';
+      final fileListMd = _files.map((f) => '- `${f.path}`').join('\n');
       final hasAiAccess = _settings.hasAiAccess;
-      final missingAi = !hasAiAccess;
-      final missingGh = !_settings.hasGitHubAccess;
-
-      final setupLines = <String>[
-        if (_settings.hasGoogleSession && usedRealAi)
-          '- ✅ **Google AI Proxy Active:** Generated via `$finalProvider` for `${_settings.googleEmail}`.'
-        else if (missingAi)
-          '- 💡 **Add AI Key (Optional for Preview):** Enter a **Gemini** or **DeepSeek** key in **⚙ Keys & Tokens** / Vault for full LLM generation instead of `$finalProvider`.'
-        else if (usedRealAi)
-          '- ✅ **AI Key Active:** `$finalProvider` ready.',
-        if (missingGh)
-          '- 💡 **GitHub Token Needed for Push:** Enter your **GitHub Personal Access Token (`ghp_...`)** and username (`${_ghOwnerBarCtrl.text.trim()}`) in **⚙ Keys & Tokens** to push & compile APK.'
-        else
-          '- ✅ **GitHub Ready (@${_ghOwnerBarCtrl.text.trim().isNotEmpty ? _ghOwnerBarCtrl.text.trim() : _settings.githubOwner}):** Ready for 1-tap repo push & automatic APK builds.',
-      ];
-
-      final needsQuickAuthAction = !hasAiAccess || missingGh;
+      final missingGh = _settings.githubToken.trim().isEmpty;
 
       final reportMd = StringBuffer()
-        ..writeln('### 📋 Execution Changelog — `${_repoCtrl.text.trim()}`')
-        ..writeln('- **Engine Used:** `$finalProvider` (Stages `1/11` → `11/11`)')
-        ..writeln('- **Wallet Deducted:** `₹0` (Smart Guard: Templates & builds stay ₹0; Sandbox Mode keeps pushes free too)')
+        ..writeln('### 📋 Build Changelog — `${_repoCtrl.text.trim()}`')
+        ..writeln('- **Engine Used:** `$finalProvider${finalModel.isNotEmpty ? " ($finalModel)" : ""}`')
+        ..writeln('- **Summary:** ${buildSummary.isNotEmpty ? buildSummary : "Generated full project files."}')
+        ..writeln('- **Wallet Deducted:** `₹0` (${_remoteConfig.sandboxFreeMode ? "Free Sandbox Mode ON" : "Smart Guard"})')
         ..writeln('')
-        ..writeln('**Files Created (${_files.length}):**')
-        ..writeln('$fileListMd$extraFilesNote')
-        ..writeln('')
-        ..writeln('**Setup & Keys Audit:**')
-        ..writeln(setupLines.join('\n'))
-        ..writeln('')
-        ..writeln('Open **Live Preview**, inspect **Files**, or tap **📤 Push Full Project to My GitHub** below.');
+        ..writeln('**Generated Project Files (${_files.length}):**')
+        ..writeln(fileListMd);
 
       final replyId = 'reply_$runTag';
       if (!mounted) return;
       setState(() {
-        _appendOrUpdateFeedItem(
-          AgentFeedItem(
-            id: 'compare_$runTag',
-            kind: AgentFeedKind.assistant,
-            title: '⚡ Before vs After: Why Your Upgraded App Is Better',
-            provider: 'entrepreneur_diff',
-            markdown: beforeAfterMd,
-            expanded: true,
-            actionType: 'before_after',
-            diffFilePath: fixesFile.isNotEmpty ? 'replica/fixes.md' : '',
-          ),
-        );
+        if (beforeAfterMd.trim().isNotEmpty) {
+          _appendOrUpdateFeedItem(
+            AgentFeedItem(
+              id: 'compare_$runTag',
+              kind: AgentFeedKind.assistant,
+              title: '⚡ Before vs After: Why Your Upgraded App Is Better',
+              provider: finalProvider,
+              markdown: beforeAfterMd,
+              expanded: true,
+              actionType: 'before_after',
+            ),
+          );
+        }
         _appendOrUpdateFeedItem(
           AgentFeedItem(
             id: replyId,
@@ -1262,17 +1288,19 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             provider: finalProvider,
             markdown: reportMd.toString(),
             expanded: true,
-            actionType: needsQuickAuthAction ? 'open_settings' : 'none',
+            actionType: !hasAiAccess ? 'open_settings' : 'none',
+            diffFilePath: _files.any((f) => f.path == 'lib/main.dart') ? 'lib/main.dart' : '',
           ),
         );
-        if (needsQuickAuthAction) {
+        if (missingGh && autoPush) {
           _appendOrUpdateFeedItem(
             AgentFeedItem(
-              id: 'cred_wizard_$runTag',
-              kind: AgentFeedKind.assistant,
-              title: 'Manual Credentials Setup',
-              actionType: 'credential_wizard',
-              expanded: true,
+              id: 'gh_pat_warn_$runTag',
+              kind: AgentFeedKind.warning,
+              title: '⚠️ GitHub PAT Missing — Skipping Auto-Push',
+              subtitle: 'Add GitHub PAT in ⚙ Keys & Tokens to auto-push & build APK',
+              status: 'warning',
+              actionType: 'open_settings',
             ),
           );
         }
@@ -1285,18 +1313,35 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         setState(() {
           _appendOrUpdateFeedItem(
             AgentFeedItem(
+              id: thoughtCardId,
+              kind: AgentFeedKind.thought,
+              title: '💭 Thought (Stopped on API Error)',
+              markdown: 'Stopped before generating mock files because configured AI call failed:\n$e',
+              status: 'done',
+              expanded: true,
+            ),
+          );
+          _appendOrUpdateFeedItem(
+            AgentFeedItem(
               id: 'err_$runTag',
               kind: AgentFeedKind.warning,
-              title: '⚠️ Build Interrupted',
+              title: '⚠️ AI Code Generation Failed',
               subtitle: e.toString(),
+              markdown: '**Error Details:**\n```\n$e\n```\nCheck your Gemini / DeepSeek API Key in **⚙ Keys & Tokens** and retry.',
               status: 'warning',
+              actionType: 'open_settings',
             ),
           );
         });
       }
-      _toast('Pipeline error: $e', isError: true);
+      _toast('AI generation error: $e', isError: true);
     } finally {
       if (mounted) setState(() => _runningAll = false);
+    }
+
+    // 1-Click End-to-End: Automatically push generated repo & poll GitHub Actions for APK!
+    if (generatedOk && autoPush && _settings.githubToken.trim().isNotEmpty && mounted) {
+      await _pushToGitHub(silentDialog: true);
     }
   }
 
@@ -1392,16 +1437,20 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       return;
     }
 
-    // If no project exists yet, treat bottom message as a brand-new 11-stage app build prompt!
+    // If no project exists yet (or user asks to build & push a new app), run full pipeline + auto-push!
+    final lowerMsg = msg.toLowerCase();
+    final wantsPush = lowerMsg.contains('push') &&
+        (lowerMsg.contains('github') || lowerMsg.contains('repo') || lowerMsg.contains('apk'));
     if (_files.isEmpty) {
       _targetCtrl.text = msg;
       _autoSuggestRepoName(msg);
-      await _runFull11StagePipeline();
+      await _runFull11StagePipeline(autoPush: true);
       return;
     }
 
     final turnId = DateTime.now().millisecondsSinceEpoch;
     final beforeFilesMap = <String, String>{for (final f in _files) f.path: f.content};
+    final chatThoughtId = 'chat_thought_$turnId';
 
     setState(() {
       _chatSending = true;
@@ -1432,7 +1481,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       final effectiveVault = _effectiveVault;
       final backend = _effectiveBackendUrl;
 
-      if (_health.online && backend.isNotEmpty) {
+      if (effectiveVault.toAiKeysPayload().isEmpty && _health.online && backend.isNotEmpty) {
         final res = await _api.sendAgentChat(
           backendUrl: backend,
           message: msg,
@@ -1461,12 +1510,41 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           message: msg,
           vault: effectiveVault,
           currentFiles: _files,
+          onThoughtChunk: (thoughtText) {
+            if (!mounted) return;
+            setState(() {
+              _appendOrUpdateFeedItem(
+                AgentFeedItem(
+                  id: chatThoughtId,
+                  kind: AgentFeedKind.thought,
+                  title: '💭 Thinking...',
+                  markdown: thoughtText,
+                  status: 'running',
+                  expanded: false,
+                ),
+              );
+            });
+          },
         );
         reply = res.reply;
         actions = res.toolActions;
         provider = res.providerUsed;
         durationMs = res.durationMs;
         _files = res.updatedFiles;
+        if (res.thinking.trim().isNotEmpty && mounted) {
+          setState(() {
+            _appendOrUpdateFeedItem(
+              AgentFeedItem(
+                id: chatThoughtId,
+                kind: AgentFeedKind.thought,
+                title: '💭 Thought',
+                markdown: res.thinking.trim(),
+                status: 'done',
+                expanded: false,
+              ),
+            );
+          });
+        }
       }
 
       // Compute primary file diff for View Code / ± View Diff
@@ -1535,6 +1613,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       });
       if (_autoSpeak) {
         VoiceReadAloudService.instance.speak(replyId, detailedReply.toString());
+      }
+      if (wantsPush && mounted) {
+        setState(() => _chatSending = false);
+        await _pushToGitHub(silentDialog: true);
+        return;
       }
     } catch (e) {
       if (mounted) {
@@ -1649,7 +1732,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     }
   }
 
-  Future<void> _pushToGitHub() async {
+  Future<void> _pushToGitHub({bool silentDialog = false}) async {
     if (_files.isEmpty) {
       _toast('Build an app first so there are project files to push.', isError: true);
       return;
@@ -1670,35 +1753,37 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       return;
     }
 
-    setState(() => _pushingGitHub = true);
-    try {
-      final repoName = _repoCtrl.text.trim().isEmpty ? 'forgepilot-app' : _repoCtrl.text.trim();
-      final ownerName = _ghOwnerBarCtrl.text.trim().isEmpty
-          ? _settings.githubOwner
-          : _ghOwnerBarCtrl.text.trim();
-      final backend = _effectiveBackendUrl;
-      Map<String, dynamic> res;
-      if (_health.online && backend.isNotEmpty) {
-        res = await _api.pushProjectToGitHub(
-          backendUrl: backend,
-          githubToken: _settings.githubToken,
-          githubOwner: ownerName,
-          repoName: repoName,
-          privateRepo: _settings.privateRepo,
-          projectId: _projectId,
-          files: _files,
-        );
-      } else {
-        res = await _directEngine.pushProjectDirectToGitHub(
-          token: _settings.githubToken,
-          owner: ownerName,
-          repoName: repoName,
-          privateRepo: _settings.privateRepo,
-          files: _files,
-        );
-      }
+    final pushTag = DateTime.now().millisecondsSinceEpoch;
+    final repoName = _repoCtrl.text.trim().isEmpty ? 'forgepilot-app' : _repoCtrl.text.trim();
+    final ownerName = _ghOwnerBarCtrl.text.trim().isEmpty
+        ? _settings.githubOwner
+        : _ghOwnerBarCtrl.text.trim();
+    final pushToolId = 'tool_push_$pushTag';
 
-      // Smart Wallet Guard: Charge ONLY after successful Real-AI GitHub Push (and ₹0 in Sandbox Free Mode / Template builds)
+    setState(() {
+      _pushingGitHub = true;
+      _agentStatusLabel = '🚀 Pushing to GitHub ($ownerName/$repoName)...';
+      _appendOrUpdateFeedItem(
+        AgentFeedItem(
+          id: pushToolId,
+          kind: AgentFeedKind.toolStep,
+          title: '🚀 Pushing to GitHub',
+          subtitle: 'Creating repo & pushing ${_files.length} files to $ownerName/$repoName...',
+          status: 'running',
+        ),
+      );
+    });
+
+    try {
+      final res = await _directEngine.pushProjectDirectToGitHub(
+        token: _settings.githubToken,
+        owner: ownerName,
+        repoName: repoName,
+        privateRepo: _settings.privateRepo,
+        files: _files,
+      );
+
+      // Smart Wallet Guard: Charge ONLY after successful Real-AI GitHub Push (and ₹0 in Sandbox Free Mode)
       final prevBalance = _wallet.balanceInr;
       final updatedWallet = await _walletService.chargeForBuild(
         backendUrl: _effectiveBackendUrl,
@@ -1706,13 +1791,14 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       );
       final deductedInr = (prevBalance - updatedWallet.balanceInr).clamp(0, prevBalance);
 
-      final owner = (res['owner'] ?? _settings.githubOwner).toString();
+      final owner = (res['owner'] ?? ownerName).toString();
       final repo = (res['repo'] ?? repoName).toString();
       final repoUrl = (res['repo_url'] ?? 'https://github.com/$owner/$repo').toString();
       final actionsUrl = (res['actions_url'] ?? '$repoUrl/actions').toString();
       final releasesUrl = (res['releases_url'] ?? '$repoUrl/releases').toString();
       final sha = (res['commit_sha'] ?? '').toString();
       final injected = ((res['injected_files'] as List?) ?? const []).join(', ');
+      final startedAtMs = DateTime.now().millisecondsSinceEpoch.toString();
 
       final pushReportMd = StringBuffer()
         ..writeln('### 🚀 Pushed to GitHub (`$owner/$repo`)')
@@ -1721,20 +1807,41 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         ..writeln('- **Files Pushed:** `${res['files_pushed'] ?? _files.length}`')
         ..writeln(injected.isNotEmpty
             ? '- **Auto-Injected CI:** `$injected`'
-            : '- **CI Workflow:** Already included')
+            : '- **CI Workflow:** `.github/workflows/build-apk.yml` active')
         ..writeln(
             '- **Wallet Charge:** `₹$deductedInr` (${_remoteConfig.sandboxFreeMode ? "Free Sandbox Mode ON" : (_usedRealAiInCurrentProject ? "AI GitHub Push" : "Template Build Free")})');
 
-      final pushCardId = 'gh_push_${DateTime.now().millisecondsSinceEpoch}';
+      final pushCardId = 'gh_push_$pushTag';
+      final waitToolId = 'actions_wait_$pushTag';
       if (!mounted) return;
       setState(() {
         _wallet = updatedWallet;
+        _agentStatusLabel = '🏗️ Polling GitHub Actions APK ($owner/$repo)...';
         _tabController.animateTo(0);
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: pushToolId,
+            kind: AgentFeedKind.toolStep,
+            title: '🚀 Pushed to GitHub',
+            subtitle: '$owner/$repo (${res['files_pushed'] ?? _files.length} files)',
+            markdown: pushReportMd.toString(),
+            status: 'done',
+          ),
+        );
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: waitToolId,
+            kind: AgentFeedKind.toolStep,
+            title: '🏗️ Waiting for GitHub Actions APK',
+            subtitle: 'Queued ($owner/$repo) — polling every 10s...',
+            status: 'running',
+          ),
+        );
         _appendOrUpdateFeedItem(
           AgentFeedItem(
             id: pushCardId,
             kind: AgentFeedKind.assistant,
-            title: 'GitHub Push & APK Build Tracker',
+            title: 'GitHub Actions Live APK Builder ($owner/$repo)',
             provider: 'github_ci',
             markdown: pushReportMd.toString(),
             expanded: true,
@@ -1745,6 +1852,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               'repo_url': repoUrl,
               'actions_url': actionsUrl,
               'releases_url': releasesUrl,
+              'status': 'queued',
+              'conclusion': '',
+              'apk_name': '',
+              'apk_url': releasesUrl,
+              'started_at_ms': startedAtMs,
             },
           ),
         );
@@ -1752,12 +1864,118 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       if (_autoSpeak) {
         VoiceReadAloudService.instance.speak(pushCardId, pushReportMd.toString());
       }
-      _showGitHubSuccessDialog(res, releasesUrl: releasesUrl);
+      _startAutoPollingGithubActions(
+        cardId: pushCardId,
+        waitToolId: waitToolId,
+        owner: owner,
+        repo: repo,
+        startedAtMs: startedAtMs,
+      );
+      if (!silentDialog) {
+        _showGitHubSuccessDialog(res, releasesUrl: releasesUrl);
+      } else {
+        _toast('Pushed to $owner/$repo! Tracking GitHub Actions APK every 10s...');
+      }
     } catch (e) {
+      if (mounted) {
+        setState(() {
+          _appendOrUpdateFeedItem(
+            AgentFeedItem(
+              id: pushToolId,
+              kind: AgentFeedKind.warning,
+              title: '⚠️ GitHub Push Failed',
+              subtitle: e.toString(),
+              status: 'warning',
+              actionType: 'open_settings',
+            ),
+          );
+        });
+      }
       _toast('GitHub push failed: $e', isError: true);
     } finally {
       if (mounted) setState(() => _pushingGitHub = false);
     }
+  }
+
+  void _startAutoPollingGithubActions({
+    required String cardId,
+    required String waitToolId,
+    required String owner,
+    required String repo,
+    required String startedAtMs,
+  }) {
+    _actionsPollTimer?.cancel();
+    var ticks = 0;
+
+    Future<void> pollOnce() async {
+      if (!mounted) {
+        _actionsPollTimer?.cancel();
+        return;
+      }
+      ticks++;
+      final live = await _directEngine.fetchGitHubBuildStatus(
+        owner: owner,
+        repo: repo,
+        token: _settings.githubToken,
+      );
+      if (!mounted) return;
+
+      final status = live['status'] ?? 'queued';
+      final conclusion = live['conclusion'] ?? '';
+      final apkName = live['apk_name'] ?? '';
+      final apkUrl = live['apk_url'] ?? 'https://github.com/$owner/$repo/releases';
+      final releaseTag = live['release_tag'] ?? '';
+      final actionsUrl = live['actions_url'] ?? 'https://github.com/$owner/$repo/actions';
+      final readyApk = apkName.isNotEmpty;
+      final failedBuild = status == 'completed' && conclusion.isNotEmpty && conclusion != 'success';
+
+      setState(() {
+        final cardIdx = _agentFeed.indexWhere((e) => e.id == cardId);
+        if (cardIdx >= 0) {
+          final existing = _agentFeed[cardIdx];
+          _agentFeed[cardIdx] = existing.copyWith(
+            actionData: {
+              ...existing.actionData,
+              'status': status,
+              'conclusion': conclusion,
+              'actions_url': actionsUrl,
+              'apk_name': apkName,
+              'apk_url': apkUrl,
+              'release_tag': releaseTag,
+              'started_at_ms': startedAtMs,
+            },
+          );
+        }
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: waitToolId,
+            kind: failedBuild ? AgentFeedKind.warning : AgentFeedKind.toolStep,
+            title: readyApk
+                ? '✅ APK Ready: $apkName'
+                : (failedBuild ? '⚠️ Actions Build Failed ($conclusion)' : '🏗️ Waiting for GitHub Actions APK'),
+            subtitle: readyApk
+                ? 'Tap ⬇️ Download Built APK ($releaseTag)'
+                : '$status${conclusion.isNotEmpty ? " ($conclusion)" : ""} — check #$ticks',
+            status: readyApk ? 'done' : (failedBuild ? 'warning' : 'running'),
+          ),
+        );
+        if (readyApk) {
+          _agentStatusLabel = '✅ APK ready: $apkName';
+        } else if (failedBuild) {
+          _agentStatusLabel = '⚠️ Build $conclusion';
+        }
+      });
+
+      if (readyApk) {
+        _actionsPollTimer?.cancel();
+        _toast('🎉 APK built & ready: $apkName');
+      } else if (failedBuild || ticks >= 72) {
+        _actionsPollTimer?.cancel();
+      }
+    }
+
+    Future<void>.delayed(const Duration(seconds: 3), pollOnce);
+    _actionsPollTimer = Timer.periodic(const Duration(seconds: 10), (_) => pollOnce());
   }
 
   Future<void> _openExternalUrl(String rawUrl) async {
@@ -2335,7 +2553,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         ),
       ),
       child: Text(
-        '$appsLabel  •  ⚡ 11/11 Stages  •  v$_otaVersion  •  $modelText  •  @$ownerLabel',
+        '$appsLabel  •  💭 Live Thinking  •  v$_otaVersion  •  $modelText  •  @$ownerLabel',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(color: StudioColors.textMuted, fontSize: 10.5),
@@ -2929,7 +3147,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         runSpacing: 7,
         children: [
           _buildQuickChip(
-            label: _runningAll ? '⏳ RUNNING ($_agentCompletedCount/11)' : '🚀 RUN 11-STAGE UPGRADE',
+            label: _runningAll ? '⏳ RUNNING...' : '🚀 RUN',
             accentBlue: true,
             busy: _runningAll,
             onTap: _runningAll ? null : _handleRunUpgradeChipPressed,

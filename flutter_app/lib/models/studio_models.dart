@@ -355,7 +355,7 @@ class AppReleaseUpdateInfo {
       : 'APK';
 }
 
-enum AgentFeedKind { user, toolStep, assistant, warning }
+enum AgentFeedKind { user, thought, toolStep, assistant, warning }
 
 class AgentFeedItem {
   final String id;

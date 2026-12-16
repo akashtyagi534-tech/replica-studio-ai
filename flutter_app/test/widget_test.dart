@@ -1,15 +1,20 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:replicastudio/main.dart';
 import 'package:replicastudio/models/studio_models.dart';
+import 'package:replicastudio/services/direct_studio_engine.dart';
 import 'package:replicastudio/services/oauth_service.dart';
 import 'package:replicastudio/services/ota_updater_service.dart';
 import 'package:replicastudio/services/railway_deploy_service.dart';
 import 'package:replicastudio/services/tts_service.dart';
 import 'package:replicastudio/services/vault_storage.dart';
 import 'package:replicastudio/services/wallet_service.dart';
+import 'package:replicastudio/widgets/agent_feed_workspace.dart';
 import 'package:replicastudio/widgets/glass_widgets.dart';
 
 void main() {
@@ -49,7 +54,7 @@ void main() {
 
     // Bottom composer & action chips
     expect(find.byIcon(Icons.volume_off_rounded), findsOneWidget);
-    expect(find.text('🚀 RUN 11-STAGE UPGRADE'), findsOneWidget);
+    expect(find.text('🚀 RUN'), findsOneWidget);
     expect(find.text('📦 Pick Installed App'), findsOneWidget);
     expect(find.text('📂 Pick APK File'), findsOneWidget);
     expect(find.text('📤 Push to GitHub'), findsOneWidget);
@@ -175,5 +180,253 @@ void main() {
     expect(vaultGoogleOnly.hasGoogleSession, isTrue);
     expect(vaultGoogleOnly.hasAiAccess, isTrue);
     expect(vaultGoogleOnly.hasGitHubAccess, isTrue);
+  });
+
+  test('DirectStudioEngine builds Gemini Thinking payload and parses multi-file Flutter + CI output without mocks',
+      () {
+    final payload = DirectStudioEngine.buildGeminiStreamPayload(
+      systemPrompt: 'sys',
+      userPrompt: 'Build com.chess upgrade',
+      thinkingBudget: 4096,
+    );
+    final genCfg = payload['generationConfig'] as Map<String, dynamic>;
+    expect((genCfg['thinkingConfig'] as Map)['includeThoughts'], isTrue);
+    expect((genCfg['thinkingConfig'] as Map)['thinkingBudget'], equals(4096));
+
+    const sampleLlmResponse = '''
+<<<THOUGHT>>>
+1. Diagnosed com.chess clutter and ad banners.
+2. Designing clean Material 3 chessboard UI with move history.
+<<<END_THOUGHT>>>
+<<<SUMMARY>>>
+Built ChessMasterPro Flutter app with playable board and dark UI.
+<<<END_SUMMARY>>>
+<<<FILE path="pubspec.yaml">>>
+name: chess_master_pro
+version: 1.0.0+1
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+<<<END_FILE>>>
+<<<FILE path="lib/main.dart">>>
+import 'package:flutter/material.dart';
+void main() => runApp(const ChessMasterApp());
+class ChessMasterApp extends StatelessWidget {
+  const ChessMasterApp({super.key});
+  @override
+  Widget build(BuildContext context) => const MaterialApp(home: Scaffold(body: Text('ChessMasterPro')));
+}
+<<<END_FILE>>>
+<<<FILE path="android/app/src/main/AndroidManifest.xml">>>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.old">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <application android:label="ChessMasterPro" android:name="\${applicationName}">
+        <activity android:name=".MainActivity" android:exported="true" />
+    </application>
+</manifest>
+<<<END_FILE>>>
+''';
+
+    final parsed = DirectStudioEngine.parseMultiFileAgentOutput(sampleLlmResponse);
+    expect(parsed.thinkingText, contains('Diagnosed com.chess clutter'));
+    expect(parsed.summary, contains('ChessMasterPro'));
+
+    final ensured = DirectStudioEngine.ensureRequiredFlutterProjectFiles(
+      parsed.files,
+      repoName: 'chess-master-pro',
+      appLabel: 'ChessMasterPro',
+      appIdea: 'Playable chess clone',
+    );
+    final paths = ensured.map((e) => e.path).toSet();
+    expect(paths.contains('pubspec.yaml'), isTrue);
+    expect(paths.contains('lib/main.dart'), isTrue);
+    expect(paths.contains('android/app/src/main/AndroidManifest.xml'), isTrue);
+    expect(paths.contains('.github/workflows/build-apk.yml'), isTrue);
+    expect(paths.contains('web/index.html'), isTrue);
+    expect(paths.contains('README.md'), isTrue);
+    expect(paths.contains('replica/fixes.md'), isFalse);
+    expect(paths.contains('replica/bugs.md'), isFalse);
+
+    final manifest = ensured.firstWhere((f) => f.path == 'android/app/src/main/AndroidManifest.xml').content;
+    expect(manifest.contains('targetSdkVersion="36"'), isTrue);
+    expect(manifest.contains('REQUEST_INSTALL_PACKAGES'), isFalse);
+
+    final workflow = ensured.firstWhere((f) => f.path == '.github/workflows/build-apk.yml').content;
+    expect(workflow.contains('flutter build apk --release --target-platform android-arm64'), isTrue);
+    expect(workflow.contains('action-gh-release'), isTrue);
+  });
+
+  testWidgets('AgentFeedWorkspace renders collapsible 💭 Thinking accordion, tool badges, and ⬇️ Download Built APK',
+      (WidgetTester tester) async {
+    final items = [
+      const AgentFeedItem(
+        id: 'thought_1',
+        kind: AgentFeedKind.thought,
+        title: '💭 Thinking...',
+        markdown: 'Step 1: Designing playable Chess board widget and legal moves engine.',
+        status: 'done',
+        expanded: false,
+      ),
+      const AgentFeedItem(
+        id: 'tool_1',
+        kind: AgentFeedKind.toolStep,
+        title: '✍️ Writing lib/main.dart',
+        subtitle: '140 lines • dart',
+        status: 'done',
+        diffFilePath: 'lib/main.dart',
+      ),
+      const AgentFeedItem(
+        id: 'tracker_1',
+        kind: AgentFeedKind.assistant,
+        title: 'GitHub Actions Live APK Builder (akashtyagi534-tech/chess-pro)',
+        markdown: 'Repo pushed.',
+        actionType: 'github_tracker',
+        actionData: {
+          'owner': 'akashtyagi534-tech',
+          'repo': 'chess-pro',
+          'repo_url': 'https://github.com/akashtyagi534-tech/chess-pro',
+          'actions_url': 'https://github.com/akashtyagi534-tech/chess-pro/actions',
+          'releases_url': 'https://github.com/akashtyagi534-tech/chess-pro/releases',
+          'status': 'completed',
+          'conclusion': 'success',
+          'release_tag': 'v1.0.1',
+          'apk_name': 'app-arm64-v8a-release.apk',
+          'apk_url': 'https://github.com/akashtyagi534-tech/chess-pro/releases/download/v1.0.1/app-arm64-v8a-release.apk',
+        },
+      ),
+    ];
+
+    String? toggledId;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentFeedWorkspace(
+            feedItems: items,
+            vaultSettings: StudioVaultSettings.defaults(),
+            isRunning: false,
+            completedStages: 6,
+            totalStages: 6,
+            activeStatusLabel: 'Ready',
+            onToggleExpanded: (id) => toggledId = id,
+            onQuickPrompt: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('💭 Thinking...'), findsOneWidget);
+    await tester.tap(find.text('💭 Thinking...'));
+    await tester.pump();
+    expect(toggledId, equals('thought_1'));
+
+    expect(find.text('✍️ Writing lib/main.dart'), findsOneWidget);
+    expect(find.text('⬇️ Download Built APK'), findsOneWidget);
+    expect(find.textContaining('Completed (success)'), findsOneWidget);
+  });
+
+  test('DirectStudioEngine creates GitHub repo, pushes atomic tree, and polls Actions run + APK release',
+      () async {
+    var createdRepo = false;
+    var createdCommit = false;
+    final mockClient = MockClient((req) async {
+      final path = req.url.path;
+      if (path == '/user' && req.method == 'GET') {
+        return http.Response(jsonEncode({'login': 'akashtyagi534-tech'}), 200);
+      }
+      if (path == '/repos/akashtyagi534-tech/chess-pro' && req.method == 'GET') {
+        return http.Response('{"message":"Not Found"}', 404);
+      }
+      if (path == '/user/repos' && req.method == 'POST') {
+        createdRepo = true;
+        return http.Response(
+          jsonEncode({
+            'default_branch': 'main',
+            'html_url': 'https://github.com/akashtyagi534-tech/chess-pro',
+          }),
+          201,
+        );
+      }
+      if (path == '/repos/akashtyagi534-tech/chess-pro/git/ref/heads/main' && req.method == 'GET') {
+        return http.Response(jsonEncode({'object': {'sha': 'base_sha_1'}}), 200);
+      }
+      if (path == '/repos/akashtyagi534-tech/chess-pro/git/commits/base_sha_1' && req.method == 'GET') {
+        return http.Response(jsonEncode({'tree': {'sha': 'base_tree_1'}}), 200);
+      }
+      if (path == '/repos/akashtyagi534-tech/chess-pro/git/blobs' && req.method == 'POST') {
+        return http.Response(jsonEncode({'sha': 'blob_sha_1'}), 201);
+      }
+      if (path == '/repos/akashtyagi534-tech/chess-pro/git/trees' && req.method == 'POST') {
+        return http.Response(jsonEncode({'sha': 'new_tree_sha'}), 201);
+      }
+      if (path == '/repos/akashtyagi534-tech/chess-pro/git/commits' && req.method == 'POST') {
+        createdCommit = true;
+        return http.Response(jsonEncode({'sha': 'new_commit_sha'}), 201);
+      }
+      if (path == '/repos/akashtyagi534-tech/chess-pro/git/refs/heads/main' && req.method == 'PATCH') {
+        return http.Response(jsonEncode({'ref': 'refs/heads/main'}), 200);
+      }
+      if (path == '/repos/akashtyagi534-tech/chess-pro/actions/runs' && req.method == 'GET') {
+        return http.Response(
+          jsonEncode({
+            'workflow_runs': [
+              {
+                'status': 'completed',
+                'conclusion': 'success',
+                'html_url': 'https://github.com/akashtyagi534-tech/chess-pro/actions/runs/99',
+              }
+            ],
+          }),
+          200,
+        );
+      }
+      if (path == '/repos/akashtyagi534-tech/chess-pro/releases' && req.method == 'GET') {
+        return http.Response(
+          jsonEncode([
+            {
+              'tag_name': 'v1.0.1',
+              'assets': [
+                {
+                  'name': 'app-arm64-v8a-release.apk',
+                  'browser_download_url':
+                      'https://github.com/akashtyagi534-tech/chess-pro/releases/download/v1.0.1/app-arm64-v8a-release.apk',
+                }
+              ],
+            }
+          ]),
+          200,
+        );
+      }
+      return http.Response('Not mocked: ${req.method} $path', 500);
+    });
+
+    final engine = DirectStudioEngine();
+    final pushRes = await engine.pushProjectDirectToGitHub(
+      token: 'ghp_test_token',
+      owner: 'akashtyagi534-tech',
+      repoName: 'chess-pro',
+      files: const [
+        GeneratedFileItem(path: 'lib/main.dart', content: 'void main() {}', language: 'dart', stageKey: 'build'),
+        GeneratedFileItem(path: 'pubspec.yaml', content: 'name: chess_pro\n', language: 'yaml', stageKey: 'build'),
+      ],
+      client: mockClient,
+    );
+    expect(createdRepo, isTrue);
+    expect(createdCommit, isTrue);
+    expect(pushRes['created_repo'], isTrue);
+    expect((pushRes['injected_files'] as List).contains('.github/workflows/build-apk.yml'), isTrue);
+
+    final statusRes = await engine.fetchGitHubBuildStatus(
+      owner: 'akashtyagi534-tech',
+      repo: 'chess-pro',
+      token: 'ghp_test_token',
+      client: mockClient,
+    );
+    expect(statusRes['status'], equals('completed'));
+    expect(statusRes['conclusion'], equals('success'));
+    expect(statusRes['apk_name'], equals('app-arm64-v8a-release.apk'));
+    expect(statusRes['apk_url'], contains('app-arm64-v8a-release.apk'));
   });
 }
