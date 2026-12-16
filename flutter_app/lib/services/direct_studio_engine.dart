@@ -6,7 +6,7 @@ import '../models/studio_models.dart';
 class DirectStudioEngine {
   static const _ghApi = 'https://api.github.com';
 
-  static const String _autoFlutterWorkflow = '''name: Build Android APK
+  static const String _autoFlutterWorkflow = r'''name: Build Android APK
 
 on:
   push:
@@ -61,10 +61,10 @@ jobs:
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/heads/')
         env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: v1.0.\${{ github.run_number }}
-          name: Release v1.0.\${{ github.run_number }}
+          tag_name: v1.0.${{ github.run_number }}
+          name: Release v1.0.${{ github.run_number }}
           make_latest: true
           generate_release_notes: true
           files: dist_apk/app-arm64-v8a-release.apk

@@ -256,6 +256,8 @@ class ChessMasterApp extends StatelessWidget {
     final workflow = ensured.firstWhere((f) => f.path == '.github/workflows/build-apk.yml').content;
     expect(workflow.contains('flutter build apk --release --target-platform android-arm64'), isTrue);
     expect(workflow.contains('action-gh-release'), isTrue);
+    expect(workflow.contains(r'compileSdk\s*=\s*36') || workflow.contains(r'compileSdk\s*=\s*flutter\.compileSdkVersion'), isTrue);
+    expect(workflow.contains(r'${{ secrets.GITHUB_TOKEN }}'), isTrue);
   });
 
   testWidgets('AgentFeedWorkspace renders collapsible 💭 Thinking accordion, tool badges, and ⬇️ Download Built APK',
