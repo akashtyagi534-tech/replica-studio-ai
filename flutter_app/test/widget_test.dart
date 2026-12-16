@@ -8,46 +8,46 @@ import 'package:replicastudio/services/oauth_service.dart';
 import 'package:replicastudio/services/ota_updater_service.dart';
 import 'package:replicastudio/services/railway_deploy_service.dart';
 import 'package:replicastudio/services/tts_service.dart';
+import 'package:replicastudio/services/vault_storage.dart';
 import 'package:replicastudio/services/wallet_service.dart';
 import 'package:replicastudio/widgets/glass_widgets.dart';
 
 void main() {
   testWidgets(
-      'ForgePilot AI v5.3 Antigravity UI renders 1-Click OAuth Card, 2-Question Setup Wizard, Telemetry Bar & Wallet',
+      'ForgePilot AI v5.2.1 opens directly without Gmail gate with Always-Visible Manual GitHub/Repo Bar & Manual Setup Card',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const ForgePilotApp());
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 
-    // Antigravity-style header, status & wallet
+    // Direct entry (no Gmail login wall), header, logo & wallet
     expect(find.text('ForgePilot AI — Autonomous App Factory'), findsOneWidget);
     expect(find.byType(ForgePilotLogoMark), findsAtLeastNWidgets(1));
     expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
     expect(find.textContaining('Wallet: ₹500'), findsOneWidget);
 
-    // 1-Click Cloud OAuth startup card (Google Sign-In + GitHub 1-Tap)
-    expect(find.text('1-Click Cloud Setup — No Manual Keys Needed'), findsOneWidget);
-    expect(find.text('Sign in with Google'), findsOneWidget);
-    expect(find.text('Connect GitHub (1-Tap)'), findsOneWidget);
+    // Always-visible manual Target / GitHub Username / Repo bar on main screen
+    expect(find.text('Target App / Package / URL'), findsOneWidget);
+    expect(find.text('⚙ Keys & Tokens'), findsOneWidget);
+    expect(find.text('Target Repo Name'), findsOneWidget);
+    expect(find.text('akashtyagi534-tech'), findsAtLeastNWidgets(1));
 
-    // 2-question Antigravity setup wizard (1 of 2 -> 2 of 2) & telemetry bar
-    expect(find.text('ForgePilot AI has 2 questions'), findsOneWidget);
-    expect(find.text('• 1 of 2'), findsOneWidget);
-    expect(find.text('Continue Setup (1 of 2)'), findsOneWidget);
-    expect(find.text('[⚡ Connect GitHub (1-Tap)]'), findsOneWidget);
-    expect(find.text('Ready'), findsOneWidget);
-    expect(find.textContaining('tool calls'), findsOneWidget);
-    expect(find.text('ForgePilot AI Agent Workspace'), findsOneWidget);
+    // Direct Manual Setup Card inside Agent Feed (replacing 2-question wizard)
+    expect(find.text('Manual Setup — GitHub, Repo & API Keys'), findsOneWidget);
+    expect(find.text('GitHub Personal Access Token (PAT)'), findsOneWidget);
+    expect(find.text('Save Credentials'), findsOneWidget);
+    expect(find.text('ForgePilot AI has 2 questions'), findsNothing);
 
-    // Interactive wizard step 1 -> step 2 transition
-    await tester.ensureVisible(find.text('Continue Setup (1 of 2)'));
-    await tester.tap(find.text('Continue Setup (1 of 2)'));
-    await tester.pump();
-    expect(find.text('• 2 of 2'), findsOneWidget);
-    expect(find.text('Finish Setup (2 of 2)'), findsOneWidget);
+    // Tap ⚙ Keys & Tokens opens Manual Credentials Setup modal directly
+    await tester.tap(find.text('⚙ Keys & Tokens'));
+    await tester.pumpAndSettle();
+    expect(find.text('Manual Credentials Setup'), findsOneWidget);
+    expect(find.text('Default Target Repo Name'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
 
-    // Spacious bottom composer + quick action chips (with zero fake Android bezel/status bar)
+    // Bottom composer & action chips
     expect(find.byIcon(Icons.volume_off_rounded), findsOneWidget);
     expect(find.text('🚀 RUN 11-STAGE UPGRADE'), findsOneWidget);
     expect(find.text('📦 Pick Installed App'), findsOneWidget);
@@ -56,6 +56,26 @@ void main() {
     expect(find.text('👑 Admin Console'), findsOneWidget);
     expect(find.text('Agent Feed'), findsOneWidget);
     expect(find.text('Live Preview'), findsOneWidget);
+  });
+
+  test('VaultStorage persists manual GitHub username, default repo, PAT & API keys locally', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = VaultStorage();
+    await storage.saveSettings(
+      StudioVaultSettings.defaults().copyWith(
+        githubOwner: 'akashtyagi534-tech',
+        defaultRepoName: 'urinight-pro-apk',
+        githubToken: 'ghp_manualtoken1234567890',
+        geminiKey: 'AIzaManualKey123',
+        deepseekKey: 'sk-manual-ds',
+      ),
+    );
+    final loaded = await storage.loadSettings();
+    expect(loaded.githubOwner, equals('akashtyagi534-tech'));
+    expect(loaded.defaultRepoName, equals('urinight-pro-apk'));
+    expect(loaded.githubToken, equals('ghp_manualtoken1234567890'));
+    expect(loaded.geminiKey, equals('AIzaManualKey123'));
+    expect(loaded.deepseekKey, equals('sk-manual-ds'));
   });
 
   test('Smart Wallet Guard never deducts in Sandbox Mode or template runs; charges ₹10 only on AI push when Paid Mode is ON',

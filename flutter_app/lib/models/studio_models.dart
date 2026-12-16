@@ -8,6 +8,7 @@ class StudioVaultSettings {
   final String preferredProvider;
   final String githubToken;
   final String githubOwner;
+  final String defaultRepoName;
   final bool privateRepo;
   final String otaConfigUrl;
   final String railwayToken;
@@ -28,6 +29,7 @@ class StudioVaultSettings {
     required this.preferredProvider,
     required this.githubToken,
     required this.githubOwner,
+    this.defaultRepoName = 'pulse-craft-app',
     required this.privateRepo,
     required this.otaConfigUrl,
     this.railwayToken = '',
@@ -49,6 +51,7 @@ class StudioVaultSettings {
         preferredProvider: 'auto',
         githubToken: '',
         githubOwner: 'akashtyagi534-tech',
+        defaultRepoName: 'pulse-craft-app',
         privateRepo: false,
         otaConfigUrl: '',
         railwayToken: '',
@@ -70,6 +73,7 @@ class StudioVaultSettings {
     String? preferredProvider,
     String? githubToken,
     String? githubOwner,
+    String? defaultRepoName,
     bool? privateRepo,
     String? otaConfigUrl,
     String? railwayToken,
@@ -90,6 +94,7 @@ class StudioVaultSettings {
       preferredProvider: preferredProvider ?? this.preferredProvider,
       githubToken: githubToken ?? this.githubToken,
       githubOwner: githubOwner ?? this.githubOwner,
+      defaultRepoName: defaultRepoName ?? this.defaultRepoName,
       privateRepo: privateRepo ?? this.privateRepo,
       otaConfigUrl: otaConfigUrl ?? this.otaConfigUrl,
       railwayToken: railwayToken ?? this.railwayToken,

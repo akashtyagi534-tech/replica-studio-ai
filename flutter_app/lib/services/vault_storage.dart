@@ -12,6 +12,7 @@ class VaultStorage {
   static const _kPreferredProvider = 'vault_preferred_provider';
   static const _kGithubToken = 'vault_github_token';
   static const _kGithubOwner = 'vault_github_owner';
+  static const _kDefaultRepoName = 'vault_default_repo_name';
   static const _kPrivateRepo = 'vault_private_repo';
   static const _kOtaConfigUrl = 'vault_ota_config_url';
   static const _kRailwayToken = 'vault_railway_token';
@@ -36,6 +37,7 @@ class VaultStorage {
       preferredProvider: prefs.getString(_kPreferredProvider) ?? 'auto',
       githubToken: prefs.getString(_kGithubToken) ?? '',
       githubOwner: prefs.getString(_kGithubOwner) ?? defaults.githubOwner,
+      defaultRepoName: prefs.getString(_kDefaultRepoName) ?? defaults.defaultRepoName,
       privateRepo: prefs.getBool(_kPrivateRepo) ?? false,
       otaConfigUrl: prefs.getString(_kOtaConfigUrl) ?? '',
       railwayToken: prefs.getString(_kRailwayToken) ?? '',
@@ -61,6 +63,10 @@ class VaultStorage {
     await prefs.setString(
       _kGithubOwner,
       settings.githubOwner.trim().isEmpty ? 'akashtyagi534-tech' : settings.githubOwner.trim(),
+    );
+    await prefs.setString(
+      _kDefaultRepoName,
+      settings.defaultRepoName.trim().isEmpty ? 'pulse-craft-app' : settings.defaultRepoName.trim(),
     );
     await prefs.setBool(_kPrivateRepo, settings.privateRepo);
     await prefs.setString(_kOtaConfigUrl, settings.otaConfigUrl.trim());

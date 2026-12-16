@@ -77,6 +77,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   final _railwayDeploy = RailwayDeployService();
   final _targetCtrl = TextEditingController();
   final _repoCtrl = TextEditingController(text: 'pulse-craft-app');
+  final _ghOwnerBarCtrl = TextEditingController(text: 'akashtyagi534-tech');
   final _chatCtrl = TextEditingController();
   final SpeechToText _speech = SpeechToText();
   StreamSubscription<OAuthDeepLinkResult>? _oauthSub;
@@ -97,7 +98,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   );
 
   List<SkillStageSpec> _skills = kDefault11Stages;
-  String _otaVersion = '5.3.0';
+  String _otaVersion = '5.2.1';
   AppReleaseUpdateInfo? _pendingApkUpdate;
   bool _downloadingUpdate = false;
   double _updateDownloadProgress = 0.0;
@@ -109,7 +110,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   bool _chatSending = false;
   bool _autoSpeak = false;
   bool _usedRealAiInCurrentProject = false;
-  bool _showTargetConfigBar = false;
+  bool _showTargetConfigBar = true;
   int _agentCompletedCount = 0;
   String _agentStatusLabel = '';
   bool _pushingGitHub = false;
@@ -142,8 +143,65 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     _tabController.dispose();
     _targetCtrl.dispose();
     _repoCtrl.dispose();
+    _ghOwnerBarCtrl.dispose();
     _chatCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _saveCredentialsFromUi(
+    StudioVaultSettings updated, {
+    String? repoNameOverride,
+    bool verifyGithubIfNeeded = true,
+  }) async {
+    var next = updated;
+    if (verifyGithubIfNeeded &&
+        next.githubToken.trim().isNotEmpty &&
+        next.githubOwner.trim().isEmpty) {
+      final chk = await _railwayDeploy.validateGitHubToken(next.githubToken);
+      if (chk.valid && chk.login.isNotEmpty) {
+        next = next.copyWith(githubOwner: chk.login);
+      }
+    }
+    final resolvedRepo = (repoNameOverride ?? _repoCtrl.text).trim().isNotEmpty
+        ? (repoNameOverride ?? _repoCtrl.text).trim()
+        : next.defaultRepoName;
+    final resolvedOwner = next.githubOwner.trim().isNotEmpty
+        ? next.githubOwner.trim()
+        : (_ghOwnerBarCtrl.text.trim().isNotEmpty
+            ? _ghOwnerBarCtrl.text.trim()
+            : 'akashtyagi534-tech');
+    next = next.copyWith(
+      githubOwner: resolvedOwner,
+      defaultRepoName: resolvedRepo,
+    );
+    await _vault.saveSettings(next);
+    if (!mounted) return;
+    setState(() {
+      _settings = next;
+      if (_ghOwnerBarCtrl.text.trim() != resolvedOwner) {
+        _ghOwnerBarCtrl.text = resolvedOwner;
+      }
+      if (resolvedRepo.isNotEmpty && _repoCtrl.text.trim() != resolvedRepo) {
+        _repoCtrl.text = resolvedRepo;
+      }
+    });
+    await _refreshHealthAndConfig();
+    _toast('Credentials saved (@$resolvedOwner / $resolvedRepo)');
+  }
+
+  void _onManualBarChanged() {
+    final owner = _ghOwnerBarCtrl.text.trim().isEmpty
+        ? 'akashtyagi534-tech'
+        : _ghOwnerBarCtrl.text.trim();
+    final repo = _repoCtrl.text.trim().isEmpty
+        ? 'pulse-craft-app'
+        : _repoCtrl.text.trim();
+    final updated = _settings.copyWith(
+      githubOwner: owner,
+      defaultRepoName: repo,
+    );
+    setState(() => _settings = updated);
+    _vault.saveSettings(updated);
   }
 
   String get _effectiveBackendUrl {
@@ -166,6 +224,12 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       if (!mounted) return;
       setState(() {
         _settings = loaded;
+        _ghOwnerBarCtrl.text = loaded.githubOwner.trim().isEmpty
+            ? 'akashtyagi534-tech'
+            : loaded.githubOwner;
+        if (loaded.defaultRepoName.trim().isNotEmpty) {
+          _repoCtrl.text = loaded.defaultRepoName.trim();
+        }
         _remoteConfig = cachedCfg;
         _wallet = initialWallet;
         if (ota != null) {
@@ -1149,17 +1213,15 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
       final setupLines = <String>[
         if (_settings.hasGoogleSession && usedRealAi)
-          '- ✅ **Google AI Proxy Active:** Generated via `$finalProvider` for `${_settings.googleEmail}` (Zero manual AI keys needed).'
-        else if (_settings.hasGoogleSession)
-          '- ✅ **Signed in with Google (`${_settings.googleEmail}`):** Zero-Key `/api/ai/generate` session active${backend.isEmpty ? " (set Backend Proxy URL in Vault to route live server Gemini calls)" : ""}.'
+          '- ✅ **Google AI Proxy Active:** Generated via `$finalProvider` for `${_settings.googleEmail}`.'
         else if (missingAi)
-          '- 💡 **Connect Zero-Key AI:** Tap **Sign in with Google** (or add an optional Custom Key in Vault) for live LLM generation instead of `$finalProvider`.'
+          '- 💡 **Add AI Key (Optional for Preview):** Enter a **Gemini** or **DeepSeek** key in **⚙ Keys & Tokens** / Vault for full LLM generation instead of `$finalProvider`.'
         else if (usedRealAi)
-          '- ✅ **Custom AI Ready:** `$finalProvider` active.',
+          '- ✅ **AI Key Active:** `$finalProvider` ready.',
         if (missingGh)
-          '- 💡 **GitHub Not Connected:** Tap **Connect GitHub (1-Tap)** when pushing to auto-create repositories & trigger CI APK builds.'
+          '- 💡 **GitHub Token Needed for Push:** Enter your **GitHub Personal Access Token (`ghp_...`)** and username (`${_ghOwnerBarCtrl.text.trim()}`) in **⚙ Keys & Tokens** to push & compile APK.'
         else
-          '- ✅ **GitHub Connected (@${_settings.githubOwner}):** Ready for 1-tap repo push & automatic APK builds.',
+          '- ✅ **GitHub Ready (@${_ghOwnerBarCtrl.text.trim().isNotEmpty ? _ghOwnerBarCtrl.text.trim() : _settings.githubOwner}):** Ready for 1-tap repo push & automatic APK builds.',
       ];
 
       final needsQuickAuthAction = !hasAiAccess || missingGh;
@@ -1208,7 +1270,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             AgentFeedItem(
               id: 'cred_wizard_$runTag',
               kind: AgentFeedKind.assistant,
-              title: 'Quick 1-Click Cloud Setup',
+              title: 'Manual Credentials Setup',
               actionType: 'credential_wizard',
               expanded: true,
             ),
@@ -1295,6 +1357,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         'You can now run **🚀 BUILD & UPGRADE APP** or push directly to GitHub!';
     setState(() {
       _settings = nextSettings;
+      _ghOwnerBarCtrl.text = nextSettings.githubOwner;
       _tabController.animateTo(0);
       _appendOrUpdateFeedItem(
         AgentFeedItem(
@@ -1434,7 +1497,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         detailedReply
           ..writeln('')
           ..writeln(
-              '> 💡 Running in offline template mode (`$provider`). Tap **Sign in with Google** (Zero-Key AI) or add an optional Custom Key in Vault for live LLM edits.');
+              '> 💡 Running in offline template mode (`$provider`). Add a **Gemini** or **DeepSeek** key in **⚙ Keys & Tokens** / Vault for live LLM code edits.');
       }
 
       final replyId = 'chat_a_$turnId';
@@ -1591,9 +1654,10 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       _toast('Build an app first so there are project files to push.', isError: true);
       return;
     }
-    if (!_settings.hasGitHubAccess) {
-      await _connectGitHub1Tap();
-      if (!_settings.hasGitHubAccess || !mounted) {
+    if (_settings.githubToken.trim().isEmpty) {
+      _toast('Enter your GitHub Personal Access Token (ghp_...) and click Save to push.', isError: true);
+      await _openQuickKeysDialog();
+      if (_settings.githubToken.trim().isEmpty || !mounted) {
         return;
       }
     }
@@ -1609,13 +1673,16 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     setState(() => _pushingGitHub = true);
     try {
       final repoName = _repoCtrl.text.trim().isEmpty ? 'forgepilot-app' : _repoCtrl.text.trim();
+      final ownerName = _ghOwnerBarCtrl.text.trim().isEmpty
+          ? _settings.githubOwner
+          : _ghOwnerBarCtrl.text.trim();
       final backend = _effectiveBackendUrl;
       Map<String, dynamic> res;
       if (_health.online && backend.isNotEmpty) {
         res = await _api.pushProjectToGitHub(
           backendUrl: backend,
           githubToken: _settings.githubToken,
-          githubOwner: _settings.githubOwner,
+          githubOwner: ownerName,
           repoName: repoName,
           privateRepo: _settings.privateRepo,
           projectId: _projectId,
@@ -1624,7 +1691,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       } else {
         res = await _directEngine.pushProjectDirectToGitHub(
           token: _settings.githubToken,
-          owner: _settings.githubOwner,
+          owner: ownerName,
           repoName: repoName,
           privateRepo: _settings.privateRepo,
           files: _files,
@@ -1855,11 +1922,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         onGitHubDisconnect: _disconnectGitHub,
         onOpenAdminPanel: _openAdminPanel,
         onSave: (updated) async {
-          await _vault.saveSettings(updated);
-          if (!mounted) return;
-          setState(() => _settings = updated);
-          await _refreshHealthAndConfig();
-          _toast('Vault saved');
+          await _saveCredentialsFromUi(
+            updated,
+            repoNameOverride: updated.defaultRepoName,
+            verifyGithubIfNeeded: false,
+          );
         },
       ),
       body: Container(
@@ -1899,6 +1966,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                         activeTargetLabel: _extractedApkMeta?.appName.isNotEmpty == true
                             ? _extractedApkMeta!.appName
                             : _targetCtrl.text.trim(),
+                        activeRepoName: _repoCtrl.text.trim(),
                         isRunning: _runningAll,
                         completedStages: _agentCompletedCount,
                         totalStages: _skills.length,
@@ -1931,6 +1999,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                           token: _settings.githubToken,
                         ),
                         onDeployRailway: _deployBackendToRailway,
+                        onSaveManualCredentials: (updated, repoName) => _saveCredentialsFromUi(
+                          updated,
+                          repoNameOverride: repoName,
+                          verifyGithubIfNeeded: false,
+                        ),
                         onGoogleSignIn: _signInWithGoogle,
                         onGitHubConnect: _connectGitHub1Tap,
                       ),
@@ -1955,6 +2028,16 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   }
 
   Future<void> _openQuickKeysDialog() async {
+    final ownerCtrl = TextEditingController(
+      text: _ghOwnerBarCtrl.text.trim().isNotEmpty
+          ? _ghOwnerBarCtrl.text.trim()
+          : _settings.githubOwner,
+    );
+    final repoCtrl = TextEditingController(
+      text: _repoCtrl.text.trim().isNotEmpty
+          ? _repoCtrl.text.trim()
+          : _settings.defaultRepoName,
+    );
     final ghCtrl = TextEditingController(text: _settings.githubToken);
     final gemCtrl = TextEditingController(text: _settings.geminiKey);
     final dsCtrl = TextEditingController(text: _settings.deepseekKey);
@@ -1973,7 +2056,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             Icon(Icons.vpn_key_rounded, color: StudioColors.cyan, size: 19),
             SizedBox(width: 8),
             Expanded(
-              child: Text('Quick Setup: Paste Keys', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              child: Text('Manual Credentials Setup', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
             ),
           ],
         ),
@@ -1983,9 +2066,27 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               TextField(
+                controller: ownerCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'GitHub Username / Owner',
+                  hintText: 'akashtyagi534-tech',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: repoCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Default Target Repo Name',
+                  hintText: 'urinight-pro-apk',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
                 controller: ghCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'GitHub PAT (repo + workflow)',
+                  labelText: 'GitHub Personal Access Token (PAT)',
                   hintText: 'ghp_... or github_pat_...',
                   isDense: true,
                 ),
@@ -1994,7 +2095,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               TextField(
                 controller: gemCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'Free Gemini API Key',
+                  labelText: 'Gemini API Key',
                   hintText: 'AIza...',
                   isDense: true,
                 ),
@@ -2003,7 +2104,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               TextField(
                 controller: dsCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'DeepSeek API Key (Optional)',
+                  labelText: 'DeepSeek API Key',
                   hintText: 'sk-...',
                   isDense: true,
                 ),
@@ -2029,6 +2130,13 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                     onPressed: () => _openExternalUrl(RailwayDeployService.geminiApiKeyUrl),
                     child: const Text('Get Gemini Key ↗', style: TextStyle(fontSize: 11.5)),
                   ),
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _scaffoldKey.currentState?.openEndDrawer();
+                    },
+                    child: const Text('Full Vault', style: TextStyle(fontSize: 11.5)),
+                  ),
                 ],
               ),
             ],
@@ -2041,31 +2149,28 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: StudioColors.bluePrimary,
-              foregroundColor: Colors.white,
+              backgroundColor: StudioColors.emerald,
+              foregroundColor: const Color(0xFF042F2E),
             ),
             onPressed: () async {
-              var ghOwner = _settings.githubOwner;
-              final ghToken = ghCtrl.text.trim();
-              if (ghToken.isNotEmpty) {
-                final chk = await _railwayDeploy.validateGitHubToken(ghToken);
-                if (chk.valid && chk.login.isNotEmpty) ghOwner = chk.login;
-              }
+              final typedOwner = ownerCtrl.text.trim();
+              final typedRepo = repoCtrl.text.trim();
               final updated = _settings.copyWith(
-                githubToken: ghToken,
-                githubOwner: ghOwner,
+                githubOwner: typedOwner.isEmpty ? 'akashtyagi534-tech' : typedOwner,
+                defaultRepoName: typedRepo.isEmpty ? 'pulse-craft-app' : typedRepo,
+                githubToken: ghCtrl.text.trim(),
                 geminiKey: gemCtrl.text.trim(),
                 deepseekKey: dsCtrl.text.trim(),
                 railwayToken: rwCtrl.text.trim(),
               );
-              await _vault.saveSettings(updated);
+              await _saveCredentialsFromUi(
+                updated,
+                repoNameOverride: typedRepo,
+                verifyGithubIfNeeded: typedOwner.isEmpty,
+              );
               if (ctx.mounted) Navigator.of(ctx).pop();
-              if (!mounted) return;
-              setState(() => _settings = updated);
-              await _refreshHealthAndConfig();
-              _toast('Keys saved${ghToken.isNotEmpty ? " (@$ghOwner)" : ""}!');
             },
-            child: const Text('Save & Verify'),
+            child: const Text('Save', style: TextStyle(fontWeight: FontWeight.w800)),
           ),
         ],
       ),
@@ -2076,12 +2181,12 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     final hasAi = _settings.hasAiAccess;
     final hasGh = _settings.hasGitHubAccess;
     final statusText = _health.online
-        ? (_settings.hasGoogleSession && hasGh
-            ? 'Google AI + GitHub Ready'
-            : (_settings.hasGoogleSession ? 'Google AI Proxy Live' : 'Backend Connected'))
+        ? 'Backend Connected'
         : (hasAi && hasGh
-            ? (_settings.hasGoogleSession ? 'Google AI + GitHub Ready' : 'Direct AI + GitHub Ready')
-            : (hasAi ? (_settings.hasGoogleSession ? 'Google AI Signed In' : 'Direct AI Ready') : 'Direct Studio'));
+            ? 'Direct AI + GitHub Ready'
+            : (hasAi
+                ? 'Direct AI Ready'
+                : (hasGh ? 'GitHub + Local Ready' : 'Manual Mode Ready')));
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
@@ -2215,11 +2320,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             ? 'Gemini 2.5 Flash'
             : (_settings.deepseekKey.isNotEmpty
                 ? 'DeepSeek V3'
-                : (_settings.hasGoogleSession ? 'Google Gemini Proxy' : 'Sign In / Direct Studio')));
+                : 'Direct Manual / BYOK Ready'));
     final appsLabel = _loadingApps ? 'Scanning apps...' : '${_installedApps.length} apps';
-    final identityLabel = _settings.hasGoogleSession && _settings.googleEmail.isNotEmpty
-        ? '${_settings.googleEmail} • @${_settings.githubOwner}'
-        : '@${_settings.githubOwner}';
+    final ownerLabel = _ghOwnerBarCtrl.text.trim().isNotEmpty
+        ? _ghOwnerBarCtrl.text.trim()
+        : _settings.githubOwner;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -2230,7 +2335,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         ),
       ),
       child: Text(
-        '$appsLabel  •  ⚡ 11/11 Stages  •  v$_otaVersion  •  $modelText  •  $identityLabel',
+        '$appsLabel  •  ⚡ 11/11 Stages  •  v$_otaVersion  •  $modelText  •  @$ownerLabel',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(color: StudioColors.textMuted, fontSize: 10.5),
@@ -2355,7 +2460,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   Widget _buildCompactTargetConfigBar() {
     return GlassCard(
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(8),
       borderRadius: 12,
       child: Column(
         children: [
@@ -2365,29 +2470,56 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                 child: TextField(
                   controller: _targetCtrl,
                   onChanged: _autoSuggestRepoName,
-                  style: const TextStyle(fontSize: 12.5, color: StudioColors.textPrimary),
+                  style: const TextStyle(fontSize: 12, color: StudioColors.textPrimary),
                   decoration: InputDecoration(
                     isDense: true,
-                    hintText: 'Target URL or App Idea (e.g. calendly.com)...',
-                    hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 12),
-                    prefixIcon: const Icon(Icons.travel_explore_rounded, color: StudioColors.cyan, size: 18),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    labelText: 'Target App / Package / URL',
+                    labelStyle: const TextStyle(fontSize: 10.5, color: StudioColors.textMuted),
+                    hintText: 'e.g. calendly.com or app idea...',
+                    hintStyle: const TextStyle(color: StudioColors.textMuted, fontSize: 11.5),
+                    prefixIcon: const Icon(Icons.travel_explore_rounded, color: StudioColors.cyan, size: 17),
+                    suffixIcon: IconButton(
+                      tooltip: 'Voice Target Input',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _toggleMic(forChat: false),
+                      icon: Icon(
+                        _listeningTarget ? Icons.mic_rounded : Icons.mic_none_rounded,
+                        size: 18,
+                        color: _listeningTarget ? StudioColors.danger : StudioColors.cyan,
+                      ),
+                    ),
                     filled: true,
                     fillColor: StudioColors.navyBg,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
                     enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(9),
                       borderSide: const BorderSide(color: StudioColors.borderSlate),
                     ),
                   ),
                 ),
               ),
               const SizedBox(width: 6),
-              IconButton(
-                tooltip: 'Voice Target Input',
-                onPressed: () => _toggleMic(forChat: false),
-                icon: Icon(
-                  _listeningTarget ? Icons.mic_rounded : Icons.mic_none_rounded,
-                  color: _listeningTarget ? StudioColors.danger : StudioColors.cyan,
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _settings.githubToken.trim().isNotEmpty &&
+                          _settings.configuredKeyCount > 0
+                      ? StudioColors.emerald.withOpacity(0.18)
+                      : StudioColors.bluePrimary.withOpacity(0.28),
+                  foregroundColor: StudioColors.cyan,
+                  side: BorderSide(
+                    color: _settings.githubToken.trim().isNotEmpty
+                        ? StudioColors.emerald.withOpacity(0.6)
+                        : StudioColors.cyan.withOpacity(0.55),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                  minimumSize: const Size(0, 38),
+                ),
+                onPressed: _openQuickKeysDialog,
+                child: const Text(
+                  '⚙ Keys & Tokens',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
                 ),
               ),
             ],
@@ -2398,43 +2530,82 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
               Expanded(
                 flex: 3,
                 child: TextField(
-                  controller: _repoCtrl,
+                  controller: _ghOwnerBarCtrl,
+                  onChanged: (_) => _onManualBarChanged(),
                   style: const TextStyle(
-                    fontSize: 12,
+                    fontSize: 11.5,
                     fontFamily: 'monospace',
                     color: StudioColors.textPrimary,
                   ),
                   decoration: InputDecoration(
                     isDense: true,
-                    labelText: 'Repo Name',
-                    labelStyle: const TextStyle(fontSize: 10.5, color: StudioColors.textMuted),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+                    labelText: 'GitHub Username',
+                    labelStyle: const TextStyle(fontSize: 10, color: StudioColors.textMuted),
+                    hintText: 'akashtyagi534-tech',
                     filled: true,
                     fillColor: StudioColors.navyBg,
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(9),
+                      borderSide: const BorderSide(color: StudioColors.borderSlate),
+                    ),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               Expanded(
-                flex: 2,
+                flex: 4,
+                child: TextField(
+                  controller: _repoCtrl,
+                  onChanged: (_) => _onManualBarChanged(),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontFamily: 'monospace',
+                    color: StudioColors.textPrimary,
+                  ),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+                    labelText: 'Target Repo Name',
+                    labelStyle: const TextStyle(fontSize: 10, color: StudioColors.textMuted),
+                    hintText: 'urinight-pro-apk',
+                    filled: true,
+                    fillColor: StudioColors.navyBg,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(9),
+                      borderSide: const BorderSide(color: StudioColors.borderSlate),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 3,
                 child: DropdownButtonFormField<String>(
                   value: _selectedPlatform,
                   isExpanded: true,
                   isDense: true,
                   dropdownColor: StudioColors.glassSurface,
-                  style: const TextStyle(fontSize: 11.5, color: StudioColors.textPrimary),
+                  style: const TextStyle(fontSize: 11, color: StudioColors.textPrimary),
                   decoration: InputDecoration(
                     isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
                     labelText: 'Stack',
-                    labelStyle: const TextStyle(fontSize: 10.5, color: StudioColors.textMuted),
+                    labelStyle: const TextStyle(fontSize: 10, color: StudioColors.textMuted),
                     filled: true,
                     fillColor: StudioColors.navyBg,
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(9)),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(9),
+                      borderSide: const BorderSide(color: StudioColors.borderSlate),
+                    ),
                   ),
                   items: const [
-                    DropdownMenuItem(value: 'web_fullstack', child: Text('Web + API')),
-                    DropdownMenuItem(value: 'flutter_android', child: Text('Flutter APK')),
-                    DropdownMenuItem(value: 'saas_nextjs', child: Text('SaaS Stack')),
+                    DropdownMenuItem(value: 'web_fullstack', child: Text('Web + API', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 'flutter_android', child: Text('Flutter APK', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 'saas_nextjs', child: Text('SaaS Stack', overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (v) => setState(() => _selectedPlatform = v ?? 'web_fullstack'),
                 ),
