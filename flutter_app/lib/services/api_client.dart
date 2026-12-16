@@ -18,6 +18,15 @@ class StudioApiClient {
         'Accept': 'application/json',
       };
 
+  Map<String, String> _headersForVault(StudioVaultSettings vault) {
+    final headers = <String, String>{..._jsonHeaders};
+    final googleToken = vault.googleIdToken.trim();
+    if (googleToken.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $googleToken';
+    }
+    return headers;
+  }
+
   Future<BackendHealthStatus> checkHealth(String backendUrl) async {
     try {
       final uri = Uri.parse('${_base(backendUrl)}/api/health');
@@ -98,7 +107,7 @@ class StudioApiClient {
     final res = await http
         .post(
           uri,
-          headers: _jsonHeaders,
+          headers: _headersForVault(vault),
           body: jsonEncode({
             'project_id': projectId,
             'stage': stageNumber,
@@ -108,6 +117,7 @@ class StudioApiClient {
             'platform': platform,
             'ai_keys': vault.toAiKeysPayload(),
             'preferred_provider': vault.preferredProvider == 'auto' ? null : vault.preferredProvider,
+            if (vault.googleIdToken.trim().isNotEmpty) 'google_id_token': vault.googleIdToken.trim(),
             if (files != null && files.isNotEmpty) 'files': files.map((f) => f.toJson()).toList(),
           }),
         )
@@ -128,7 +138,7 @@ class StudioApiClient {
     final res = await http
         .post(
           uri,
-          headers: _jsonHeaders,
+          headers: _headersForVault(vault),
           body: jsonEncode({
             'project_id': projectId,
             'target_url': targetUrl.trim(),
@@ -137,6 +147,7 @@ class StudioApiClient {
             'platform': platform,
             'ai_keys': vault.toAiKeysPayload(),
             'preferred_provider': vault.preferredProvider == 'auto' ? null : vault.preferredProvider,
+            if (vault.googleIdToken.trim().isNotEmpty) 'google_id_token': vault.googleIdToken.trim(),
           }),
         )
         .timeout(const Duration(seconds: 180));
@@ -224,13 +235,14 @@ class StudioApiClient {
     final res = await http
         .post(
           uri,
-          headers: _jsonHeaders,
+          headers: _headersForVault(vault),
           body: jsonEncode({
             'project_id': projectId,
             'message': message.trim(),
             'files': files.map((f) => f.toJson()).toList(),
             'ai_keys': vault.toAiKeysPayload(),
             'preferred_provider': vault.preferredProvider == 'auto' ? null : vault.preferredProvider,
+            if (vault.googleIdToken.trim().isNotEmpty) 'google_id_token': vault.googleIdToken.trim(),
           }),
         )
         .timeout(const Duration(seconds: 75));

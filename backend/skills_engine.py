@@ -30,7 +30,7 @@ from ai_router import generate_with_fallback
 from pro_tools import contrast_audit, listing_lint, parity_audit, run_project_audits
 
 
-OTA_MANIFEST_VERSION = "5.2.0"
+OTA_MANIFEST_VERSION = "5.3.0"
 
 STAGES_MANIFEST: List[Dict[str, Any]] = [
     {

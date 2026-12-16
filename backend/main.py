@@ -8,13 +8,27 @@ import re
 import uuid
 import zipfile
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import urlencode
 
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from ai_router import active_providers
+from ai_router import active_providers, generate_with_fallback
+from auth_oauth import (
+    build_github_authorize_url,
+    build_google_authorize_url,
+    exchange_github_code,
+    exchange_google_code,
+    get_auth_status,
+    parse_oauth_state,
+    poll_github_device_flow,
+    render_oauth_callback_page,
+    sanitize_redirect_target,
+    start_github_device_flow,
+    verify_google_id_token,
+)
 from database import StudioDatabase
 from github_pusher import push_project_to_github, sanitize_repo_name
 from pro_tools import run_project_audits
@@ -176,6 +190,44 @@ class AdminApproveUtrRequest(BaseModel):
     approve: bool = True
 
 
+class GoogleVerifyRequest(BaseModel):
+    id_token: str
+
+
+class GithubDeviceStartRequest(BaseModel):
+    client_id: Optional[str] = None
+
+
+class GithubDevicePollRequest(BaseModel):
+    device_code: str
+    client_id: Optional[str] = None
+
+
+class AiProxyGenerateRequest(BaseModel):
+    system_prompt: str
+    user_prompt: str
+    ai_keys: Dict[str, str] = Field(default_factory=dict)
+    preferred_provider: Optional[str] = None
+    google_id_token: str = ""
+
+
+def _resolve_callback_url(request: Request, path: str) -> str:
+    public_base = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if public_base:
+        return f"{public_base}{path}"
+    base = str(request.base_url).rstrip("/")
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    if fwd_proto == "https" and base.startswith("http://"):
+        base = "https://" + base[len("http://"):]
+    return f"{base}{path}"
+
+
+def _append_query(url: str, params: Dict[str, str]) -> str:
+    clean = {k: v for k, v in params.items() if v is not None}
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}{urlencode(clean)}"
+
+
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
     return {
@@ -184,6 +236,7 @@ def health_check() -> Dict[str, Any]:
         "version": OTA_MANIFEST_VERSION,
         "loaded_skills": len(STAGES_MANIFEST),
         "active_ai_providers": active_providers(),
+        "auth": get_auth_status(),
         "supported_providers": [
             "gemini",
             "deepseek",
@@ -194,6 +247,202 @@ def health_check() -> Dict[str, Any]:
         ],
         "html_parser": "beautifulsoup4" if HAS_BS4 else "stdlib_html_parser",
         "db_stats": db.stats(),
+    }
+
+
+@app.get("/api/auth/status")
+def auth_status() -> Dict[str, Any]:
+    return {"ok": True, **get_auth_status()}
+
+
+@app.get("/api/auth/google/login")
+def google_oauth_login(
+    request: Request,
+    redirect_scheme: str = Query(default="forgepilot://oauth/google"),
+):
+    callback_url = _resolve_callback_url(request, "/api/auth/google/callback")
+    try:
+        auth_url = build_google_authorize_url(callback_url, redirect_scheme)
+        return RedirectResponse(url=auth_url, status_code=302)
+    except ValueError as exc:
+        target = sanitize_redirect_target(redirect_scheme, "forgepilot://oauth/google")
+        err_url = _append_query(target, {"ok": "0", "error": str(exc)})
+        html_doc = render_oauth_callback_page(
+            err_url,
+            "Google OAuth Not Configured Yet",
+            f"{exc} Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET on your Railway/Render server.",
+            success=False,
+        )
+        return HTMLResponse(content=html_doc, status_code=503)
+
+
+@app.get("/api/auth/google/callback")
+async def google_oauth_callback(
+    request: Request,
+    code: Optional[str] = Query(default=None),
+    state: Optional[str] = Query(default=None),
+    error: Optional[str] = Query(default=None),
+):
+    target = parse_oauth_state(state, "forgepilot://oauth/google")
+    if error or not code:
+        fail_url = _append_query(target, {"ok": "0", "error": error or "Missing authorization code"})
+        return HTMLResponse(
+            content=render_oauth_callback_page(fail_url, "Google Sign-In Cancelled", error or "Cancelled.", success=False)
+        )
+    callback_url = _resolve_callback_url(request, "/api/auth/google/callback")
+    try:
+        res = await exchange_google_code(code, callback_url, db)
+        user = res["user"]
+        success_url = _append_query(
+            target,
+            {
+                "ok": "1",
+                "id_token": res["id_token"],
+                "email": str(user.get("email") or ""),
+                "name": str(user.get("name") or ""),
+                "picture": str(user.get("avatar_url") or ""),
+            },
+        )
+        return HTMLResponse(
+            content=render_oauth_callback_page(
+                success_url,
+                f"Signed in as {user.get('email') or user.get('name')}",
+                "Returning you to ForgePilot AI automatically...",
+                success=True,
+            )
+        )
+    except Exception as exc:
+        fail_url = _append_query(target, {"ok": "0", "error": str(exc)})
+        return HTMLResponse(
+            content=render_oauth_callback_page(fail_url, "Google Sign-In Error", str(exc), success=False),
+            status_code=400,
+        )
+
+
+@app.post("/api/auth/google/verify")
+async def google_oauth_verify(body: GoogleVerifyRequest) -> Dict[str, Any]:
+    try:
+        user = await verify_google_id_token(body.id_token, db)
+        return {"ok": True, "id_token": body.id_token, "user": user}
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+
+
+@app.get("/api/auth/github/login")
+def github_oauth_login(
+    request: Request,
+    redirect_scheme: str = Query(default="forgepilot://oauth/github"),
+):
+    callback_url = _resolve_callback_url(request, "/api/auth/github/callback")
+    try:
+        auth_url = build_github_authorize_url(callback_url, redirect_scheme)
+        return RedirectResponse(url=auth_url, status_code=302)
+    except ValueError as exc:
+        target = sanitize_redirect_target(redirect_scheme, "forgepilot://oauth/github")
+        err_url = _append_query(target, {"ok": "0", "error": str(exc)})
+        html_doc = render_oauth_callback_page(
+            err_url,
+            "GitHub OAuth App Not Configured",
+            f"{exc} Configure GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET on your backend server.",
+            success=False,
+        )
+        return HTMLResponse(content=html_doc, status_code=503)
+
+
+@app.get("/api/auth/github/callback")
+async def github_oauth_callback(
+    request: Request,
+    code: Optional[str] = Query(default=None),
+    state: Optional[str] = Query(default=None),
+    error: Optional[str] = Query(default=None),
+):
+    target = parse_oauth_state(state, "forgepilot://oauth/github")
+    if error or not code:
+        fail_url = _append_query(target, {"ok": "0", "error": error or "Missing authorization code"})
+        return HTMLResponse(
+            content=render_oauth_callback_page(fail_url, "GitHub Connect Cancelled", error or "Cancelled.", success=False)
+        )
+    callback_url = _resolve_callback_url(request, "/api/auth/github/callback")
+    try:
+        res = await exchange_github_code(code, callback_url, db)
+        success_url = _append_query(
+            target,
+            {
+                "ok": "1",
+                "access_token": res["access_token"],
+                "login": res["login"],
+                "name": res["name"],
+                "avatar_url": res["avatar_url"],
+            },
+        )
+        return HTMLResponse(
+            content=render_oauth_callback_page(
+                success_url,
+                f"GitHub Connected (@{res['login']})",
+                "Repo & workflow access granted cleanly. Returning to ForgePilot AI...",
+                success=True,
+            )
+        )
+    except Exception as exc:
+        fail_url = _append_query(target, {"ok": "0", "error": str(exc)})
+        return HTMLResponse(
+            content=render_oauth_callback_page(fail_url, "GitHub OAuth Error", str(exc), success=False),
+            status_code=400,
+        )
+
+
+@app.post("/api/auth/github/device/start")
+async def github_device_start(body: GithubDeviceStartRequest) -> Dict[str, Any]:
+    try:
+        data = await start_github_device_flow(client_id=body.client_id)
+        return {"ok": True, **data}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/auth/github/device/poll")
+async def github_device_poll(body: GithubDevicePollRequest) -> Dict[str, Any]:
+    try:
+        return await poll_github_device_flow(body.device_code, db, client_id=body.client_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/ai/generate")
+async def proxy_ai_generate(
+    body: AiProxyGenerateRequest,
+    authorization: str = Header(default=""),
+) -> Dict[str, Any]:
+    """Authenticated Zero-Key AI proxy using server GEMINI_API_KEY / configured keys."""
+    bearer = ""
+    if authorization.lower().startswith("bearer "):
+        bearer = authorization[7:].strip()
+    id_tok = (bearer or body.google_id_token).strip()
+    has_byok = any(str(v or "").strip() for v in body.ai_keys.values())
+
+    auth_email = ""
+    if id_tok:
+        try:
+            user = await verify_google_id_token(id_tok, db)
+            auth_email = str(user.get("email") or user.get("name") or "")
+        except ValueError as exc:
+            if not has_byok:
+                raise HTTPException(status_code=401, detail=str(exc))
+    elif not has_byok:
+        raise HTTPException(
+            status_code=401,
+            detail="Sign in with Google or supply a custom BYOK key to generate via backend proxy.",
+        )
+
+    res = await generate_with_fallback(
+        system_prompt=body.system_prompt,
+        user_prompt=body.user_prompt,
+        client_keys=body.ai_keys,
+        preferred_provider=body.preferred_provider,
+    )
+    return {
+        **res,
+        "authenticated_email": auth_email,
     }
 
 

@@ -177,6 +177,18 @@ class StudioDatabase:
                         reason TEXT NOT NULL,
                         created_at TEXT NOT NULL
                     );
+
+                    CREATE TABLE IF NOT EXISTS oauth_users (
+                        provider TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        email TEXT NOT NULL DEFAULT '',
+                        name TEXT NOT NULL DEFAULT '',
+                        avatar_url TEXT NOT NULL DEFAULT '',
+                        github_login TEXT NOT NULL DEFAULT '',
+                        token_hash TEXT NOT NULL DEFAULT '',
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (provider, subject)
+                    );
                     """
                 )
                 cols = [r["name"] for r in conn.execute("PRAGMA table_info(app_config)").fetchall()]
@@ -193,7 +205,7 @@ class StudioDatabase:
                             sandbox_free_mode, upi_id, upi_payee_name, razorpay_key_id,
                             ota_banner_text, min_supported_version, latest_version,
                             kill_switch, owner_handle, admin_pin, updated_at
-                        ) VALUES (1, 10, 50, 500, 1, ?, ?, ?, '', '5.2.0', '5.2.0', 0, 'akashtyagi534-tech', ?, ?)
+                        ) VALUES (1, 10, 50, 500, 1, ?, ?, ?, '', '5.3.0', '5.3.0', 0, 'akashtyagi534-tech', ?, ?)
                         """,
                         (
                             os.environ.get("REPLICA_OWNER_UPI", "akashtyagi534@okaxis"),
@@ -476,8 +488,8 @@ class StudioDatabase:
                         "upi_payee_name": "ForgePilot AI",
                         "razorpay_key_id": "",
                         "ota_banner_text": "",
-                        "min_supported_version": "5.2.0",
-                        "latest_version": "5.2.0",
+                        "min_supported_version": "5.3.0",
+                        "latest_version": "5.3.0",
                         "kill_switch": False,
                         "owner_handle": "akashtyagi534-tech",
                         "updated_at": utc_now(),
@@ -532,8 +544,8 @@ class StudioDatabase:
                 upi_payee = str(updates.get("upi_payee_name", current.get("upi_payee_name", "ForgePilot AI"))).strip()
                 rzp_key = str(updates.get("razorpay_key_id", current.get("razorpay_key_id", ""))).strip()
                 banner = str(updates.get("ota_banner_text", current.get("ota_banner_text", ""))).strip()
-                min_ver = str(updates.get("min_supported_version", current.get("min_supported_version", "5.2.0"))).strip()
-                latest_ver = str(updates.get("latest_version", current.get("latest_version", "5.2.0"))).strip()
+                min_ver = str(updates.get("min_supported_version", current.get("min_supported_version", "5.3.0"))).strip()
+                latest_ver = str(updates.get("latest_version", current.get("latest_version", "5.3.0"))).strip()
                 kill_sw = 1 if bool(updates.get("kill_switch", bool(current.get("kill_switch", 0)))) else 0
                 new_pin = str(updates.get("new_admin_pin") or "").strip() or current.get("admin_pin", "ReplicaAdmin2026")
                 conn.execute(
@@ -868,6 +880,58 @@ class StudioDatabase:
                     "recharge_codes": [dict(c) for c in codes],
                     "wallets_count": wallets_count,
                 }
+            finally:
+                conn.close()
+
+    def upsert_oauth_user(
+        self,
+        provider: str,
+        subject: str,
+        email: str = "",
+        name: str = "",
+        avatar_url: str = "",
+        github_login: str = "",
+        token_hash: str = "",
+    ) -> Dict[str, Any]:
+        now = utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO oauth_users (
+                        provider, subject, email, name, avatar_url, github_login, token_hash, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(provider, subject) DO UPDATE SET
+                        email = COALESCE(NULLIF(excluded.email, ''), oauth_users.email),
+                        name = COALESCE(NULLIF(excluded.name, ''), oauth_users.name),
+                        avatar_url = COALESCE(NULLIF(excluded.avatar_url, ''), oauth_users.avatar_url),
+                        github_login = COALESCE(NULLIF(excluded.github_login, ''), oauth_users.github_login),
+                        token_hash = COALESCE(NULLIF(excluded.token_hash, ''), oauth_users.token_hash),
+                        updated_at = excluded.updated_at
+                    """,
+                    (provider, subject, email, name, avatar_url, github_login, token_hash, now),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM oauth_users WHERE provider = ? AND subject = ?",
+                    (provider, subject),
+                ).fetchone()
+                return dict(row) if row else {}
+            finally:
+                conn.close()
+
+    def get_oauth_user_by_token_hash(self, provider: str, token_hash: str) -> Optional[Dict[str, Any]]:
+        if not token_hash:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM oauth_users WHERE provider = ? AND token_hash = ?",
+                    (provider, token_hash),
+                ).fetchone()
+                return dict(row) if row else None
             finally:
                 conn.close()
 

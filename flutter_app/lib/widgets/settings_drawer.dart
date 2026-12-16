@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../models/studio_models.dart';
 import '../services/railway_deploy_service.dart';
 import 'glass_widgets.dart';
@@ -9,6 +10,10 @@ class VaultSettingsDrawer extends StatefulWidget {
   final Future<void> Function(StudioVaultSettings updated) onSave;
   final Future<void> Function(String backendUrl) onSyncOta;
   final Future<void> Function()? onCheckAppUpdate;
+  final Future<void> Function()? onGoogleSignIn;
+  final Future<void> Function()? onGoogleSignOut;
+  final Future<void> Function()? onGitHubConnect;
+  final Future<void> Function()? onGitHubDisconnect;
   final VoidCallback onOpenAdminPanel;
 
   const VaultSettingsDrawer({
@@ -18,6 +23,10 @@ class VaultSettingsDrawer extends StatefulWidget {
     required this.onSave,
     required this.onSyncOta,
     this.onCheckAppUpdate,
+    this.onGoogleSignIn,
+    this.onGoogleSignOut,
+    this.onGitHubConnect,
+    this.onGitHubDisconnect,
     required this.onOpenAdminPanel,
   });
 
@@ -34,6 +43,7 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
   late final TextEditingController _groqCtrl;
   late final TextEditingController _ghTokenCtrl;
   late final TextEditingController _ghOwnerCtrl;
+  late final TextEditingController _ghClientIdCtrl;
   late final TextEditingController _otaUrlCtrl;
   late final TextEditingController _railwayCtrl;
   late String _preferredProvider;
@@ -57,6 +67,7 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
     _groqCtrl = TextEditingController(text: s.groqKey);
     _ghTokenCtrl = TextEditingController(text: s.githubToken);
     _ghOwnerCtrl = TextEditingController(text: s.githubOwner);
+    _ghClientIdCtrl = TextEditingController(text: s.githubOAuthClientId);
     _otaUrlCtrl = TextEditingController(text: s.otaConfigUrl);
     _railwayCtrl = TextEditingController(text: s.railwayToken);
     _preferredProvider = s.preferredProvider;
@@ -73,12 +84,13 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
     _groqCtrl.dispose();
     _ghTokenCtrl.dispose();
     _ghOwnerCtrl.dispose();
+    _ghClientIdCtrl.dispose();
     _otaUrlCtrl.dispose();
     _railwayCtrl.dispose();
     super.dispose();
   }
 
-  StudioVaultSettings _buildUpdated() => StudioVaultSettings(
+  StudioVaultSettings _buildUpdated() => widget.initialSettings.copyWith(
         backendUrl: _backendCtrl.text.trim(),
         geminiKey: _geminiCtrl.text.trim(),
         deepseekKey: _deepseekCtrl.text.trim(),
@@ -90,6 +102,7 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
         githubOwner: _ghOwnerCtrl.text.trim().isEmpty
             ? 'akashtyagi534-tech'
             : _ghOwnerCtrl.text.trim(),
+        githubOAuthClientId: _ghClientIdCtrl.text.trim(),
         privateRepo: _privateRepo,
         otaConfigUrl: _otaUrlCtrl.text.trim(),
         railwayToken: _railwayCtrl.text.trim(),
@@ -115,8 +128,10 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
 
   @override
   Widget build(BuildContext context) {
+    final s = widget.initialSettings;
+
     return Drawer(
-      width: 344,
+      width: 348,
       backgroundColor: StudioColors.navyBg,
       child: SafeArea(
         child: Column(
@@ -125,14 +140,14 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
               padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
               child: Row(
                 children: [
-                  const Icon(Icons.shield_outlined, color: StudioColors.emerald),
+                  const ForgePilotLogoMark(size: 20),
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
-                      'BYOK & Backend Vault',
+                      'ForgePilot Auth & Vault',
                       style: TextStyle(
                         color: StudioColors.textPrimary,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w800,
                         fontSize: 16,
                       ),
                     ),
@@ -151,10 +166,158 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
             const Divider(color: Colors.white12, height: 1),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(14),
                 children: [
                   const Text(
-                    'Zero-Server BYOK Keys (Runs Directly on Phone)',
+                    '1-Click Connected Accounts (Recommended)',
+                    style: TextStyle(
+                      color: StudioColors.cyan,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  GlassCard(
+                    padding: const EdgeInsets.all(12),
+                    borderColor: s.hasGoogleSession
+                        ? StudioColors.emerald.withOpacity(0.55)
+                        : StudioColors.borderSlate,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.g_mobiledata_rounded, color: StudioColors.cyan, size: 22),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Zero-Key Google AI Account',
+                                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                  ),
+                                  Text(
+                                    s.hasGoogleSession
+                                        ? 'Signed in as ${s.googleEmail}'
+                                        : 'Use backend server Gemini AI without API keys',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: s.hasGoogleSession
+                                          ? const Color(0xFF6EE7B7)
+                                          : StudioColors.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: s.hasGoogleSession
+                              ? OutlinedButton.icon(
+                                  onPressed: widget.onGoogleSignOut,
+                                  icon: const Icon(Icons.logout_rounded, size: 16),
+                                  label: const Text('Sign Out Google'),
+                                )
+                              : ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: StudioColors.bluePrimary,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  onPressed: widget.onGoogleSignIn == null
+                                      ? null
+                                      : () async {
+                                          Navigator.of(context).pop();
+                                          await widget.onGoogleSignIn!();
+                                        },
+                                  icon: const Icon(Icons.login_rounded, size: 16),
+                                  label: const Text('Sign in with Google', style: TextStyle(fontWeight: FontWeight.w700)),
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  GlassCard(
+                    padding: const EdgeInsets.all(12),
+                    borderColor: s.hasGitHubAccess
+                        ? StudioColors.emerald.withOpacity(0.55)
+                        : StudioColors.borderSlate,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.code_rounded, color: StudioColors.emerald, size: 20),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'GitHub OAuth (1-Tap Repo Push)',
+                                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                  ),
+                                  Text(
+                                    s.hasGitHubAccess
+                                        ? 'Connected as @${s.githubOwner} (${s.githubOAuthConnected ? "OAuth" : "Token"})'
+                                        : 'Grant repo & workflow scopes without pasting PAT',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: s.hasGitHubAccess
+                                          ? const Color(0xFF6EE7B7)
+                                          : StudioColors.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: s.hasGitHubAccess
+                              ? OutlinedButton.icon(
+                                  onPressed: widget.onGitHubDisconnect,
+                                  icon: const Icon(Icons.link_off_rounded, size: 16),
+                                  label: const Text('Disconnect GitHub'),
+                                )
+                              : ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: StudioColors.emerald,
+                                    foregroundColor: const Color(0xFF042F2E),
+                                  ),
+                                  onPressed: widget.onGitHubConnect == null
+                                      ? null
+                                      : () async {
+                                          Navigator.of(context).pop();
+                                          await widget.onGitHubConnect!();
+                                        },
+                                  icon: const Icon(Icons.flash_on_rounded, size: 16),
+                                  label: const Text('Connect GitHub (1-Tap)', style: TextStyle(fontWeight: FontWeight.w800)),
+                                ),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          activeColor: StudioColors.emerald,
+                          title: const Text(
+                            'Create Private Repositories',
+                            style: TextStyle(color: StudioColors.textPrimary, fontSize: 12.5),
+                          ),
+                          value: _privateRepo,
+                          onChanged: (v) => setState(() => _privateRepo = v),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Backend Proxy & OTA Updater',
                     style: TextStyle(
                       color: StudioColors.cyan,
                       fontWeight: FontWeight.w700,
@@ -162,160 +325,20 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  DropdownButtonFormField<String>(
-                    value: _preferredProvider,
-                    isExpanded: true,
-                    dropdownColor: StudioColors.glassSurfaceAlt,
-                    decoration: _inputDeco('Primary AI Provider', Icons.route_outlined),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'auto',
-                        child: Text(
-                          'Auto Fallback (Gemini → DeepSeek → Claude → OpenAI → Groq)',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      DropdownMenuItem(value: 'gemini', child: Text('Gemini 2.5 Flash / Pro first')),
-                      DropdownMenuItem(value: 'deepseek', child: Text('DeepSeek Chat first')),
-                      DropdownMenuItem(value: 'anthropic', child: Text('Anthropic Claude first')),
-                      DropdownMenuItem(value: 'openai', child: Text('OpenAI GPT-4o first')),
-                      DropdownMenuItem(value: 'groq', child: Text('Groq Llama 3.3 first')),
-                    ],
-                    onChanged: (v) => setState(() => _preferredProvider = v ?? 'auto'),
-                  ),
-                  const SizedBox(height: 10),
-                  _field(
-                    controller: _geminiCtrl,
-                    label: 'Free Gemini API Key',
-                    hint: 'AIza...',
-                    icon: Icons.auto_awesome_outlined,
-                    obscure: _obscureKeys,
-                  ),
-                  const SizedBox(height: 10),
-                  _field(
-                    controller: _deepseekCtrl,
-                    label: 'DeepSeek API Key',
-                    hint: 'sk-...',
-                    icon: Icons.hub_outlined,
-                    obscure: _obscureKeys,
-                  ),
-                  const SizedBox(height: 10),
-                  _field(
-                    controller: _anthropicCtrl,
-                    label: 'Anthropic Claude API Key',
-                    hint: 'sk-ant-...',
-                    icon: Icons.psychology_outlined,
-                    obscure: _obscureKeys,
-                  ),
-                  const SizedBox(height: 10),
-                  _field(
-                    controller: _openaiCtrl,
-                    label: 'OpenAI API Key',
-                    hint: 'sk-...',
-                    icon: Icons.bolt_outlined,
-                    obscure: _obscureKeys,
-                  ),
-                  const SizedBox(height: 10),
-                  _field(
-                    controller: _groqCtrl,
-                    label: 'Groq API Key',
-                    hint: 'gsk_...',
-                    icon: Icons.flash_on_outlined,
-                    obscure: _obscureKeys,
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'User GitHub Auto-Pusher',
-                    style: TextStyle(
-                      color: StudioColors.emerald,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 12,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  _field(
-                    controller: _ghOwnerCtrl,
-                    label: 'GitHub Username / Owner',
-                    hint: 'akashtyagi534-tech',
-                    icon: Icons.account_circle_outlined,
-                  ),
-                  const SizedBox(height: 10),
-                  _field(
-                    controller: _ghTokenCtrl,
-                    label: 'GitHub Personal Access Token',
-                    hint: 'ghp_... or github_pat_...',
-                    icon: Icons.vpn_key_outlined,
-                    obscure: _obscureKeys,
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: StudioColors.emerald,
-                          side: BorderSide(color: StudioColors.emerald.withOpacity(0.45)),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        onPressed: _verifyingGh ? null : _verifyGithubToken,
-                        icon: _verifyingGh
-                            ? const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2))
-                            : const Icon(Icons.verified_user_outlined, size: 15),
-                        label: const Text('Verify GitHub & Fill User', style: TextStyle(fontSize: 11.5)),
-                      ),
-                    ],
-                  ),
-                  if (_ghVerifyStatus != null) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      _ghVerifyStatus!,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: _ghVerifyStatus!.startsWith('Verified') ? StudioColors.emerald : StudioColors.warning,
-                      ),
-                    ),
-                  ],
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    activeColor: StudioColors.emerald,
-                    title: const Text(
-                      'Create Private Repositories',
-                      style: TextStyle(color: StudioColors.textPrimary, fontSize: 13),
-                    ),
-                    value: _privateRepo,
-                    onChanged: (v) => setState(() => _privateRepo = v),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Railway Cloud Deploy & Live OTA Updater',
-                    style: TextStyle(
-                      color: StudioColors.cyan,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 12,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  _field(
-                    controller: _railwayCtrl,
-                    label: 'Railway API Token (Optional 1-Click Cloud)',
-                    hint: 'UUID token from railway.com/account/tokens',
-                    icon: Icons.train_outlined,
-                    obscure: _obscureKeys,
-                  ),
-                  const SizedBox(height: 10),
                   _field(
                     controller: _backendCtrl,
-                    label: 'Own Railway Server URL (Optional)',
-                    hint: 'Leave empty for ₹0 phone-direct BYOK',
+                    label: 'ForgePilot Backend Proxy URL',
+                    hint: 'https://your-backend.up.railway.app',
                     icon: Icons.dns_outlined,
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   _field(
                     controller: _otaUrlCtrl,
                     label: 'OTA Manifest JSON URL (Optional)',
                     hint: 'Defaults to GitHub ota_manifest.json',
                     icon: Icons.cloud_sync_outlined,
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   OutlinedButton.icon(
                     onPressed: _syncing
                         ? null
@@ -328,16 +351,12 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                             }
                           },
                     icon: _syncing
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
+                        ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.sync_rounded, size: 18),
                     label: Text('🔄 Sync Latest Skills & Config (v${widget.otaVersion})'),
                   ),
                   if (widget.onCheckAppUpdate != null) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         foregroundColor: StudioColors.emerald,
@@ -354,11 +373,7 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                               }
                             },
                       icon: _checkingApk
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
+                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
                           : const Icon(Icons.system_update_rounded, size: 18),
                       label: const Text('🚀 Check App APK Update (OTA)'),
                     ),
@@ -376,18 +391,153 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                     icon: const Icon(Icons.workspace_premium_rounded, size: 18),
                     label: const Text('👑 Open Owner Admin Console'),
                   ),
+                  const SizedBox(height: 12),
+                  Theme(
+                    data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                    child: ExpansionTile(
+                      tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+                      title: const Text(
+                        'Advanced / Custom Key Override (Optional)',
+                        style: TextStyle(color: StudioColors.textMuted, fontWeight: FontWeight.w700, fontSize: 12.5),
+                      ),
+                      subtitle: const Text(
+                        'Override Google AI Proxy with personal BYOK keys',
+                        style: TextStyle(color: StudioColors.textMuted, fontSize: 11),
+                      ),
+                      children: [
+                        const SizedBox(height: 6),
+                        DropdownButtonFormField<String>(
+                          value: _preferredProvider,
+                          isExpanded: true,
+                          dropdownColor: StudioColors.glassSurfaceAlt,
+                          decoration: _inputDeco('Primary AI Provider', Icons.route_outlined),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'auto',
+                              child: Text('Auto Fallback (BYOK → Google Proxy)', overflow: TextOverflow.ellipsis),
+                            ),
+                            DropdownMenuItem(value: 'gemini', child: Text('Gemini 2.5 Flash / Pro first')),
+                            DropdownMenuItem(value: 'deepseek', child: Text('DeepSeek Chat first')),
+                            DropdownMenuItem(value: 'anthropic', child: Text('Anthropic Claude first')),
+                            DropdownMenuItem(value: 'openai', child: Text('OpenAI GPT-4o first')),
+                            DropdownMenuItem(value: 'groq', child: Text('Groq Llama 3.3 first')),
+                          ],
+                          onChanged: (v) => setState(() => _preferredProvider = v ?? 'auto'),
+                        ),
+                        const SizedBox(height: 8),
+                        _field(
+                          controller: _geminiCtrl,
+                          label: 'Custom Gemini API Key',
+                          hint: 'AIza...',
+                          icon: Icons.auto_awesome_outlined,
+                          obscure: _obscureKeys,
+                        ),
+                        const SizedBox(height: 8),
+                        _field(
+                          controller: _deepseekCtrl,
+                          label: 'Custom DeepSeek API Key',
+                          hint: 'sk-...',
+                          icon: Icons.hub_outlined,
+                          obscure: _obscureKeys,
+                        ),
+                        const SizedBox(height: 8),
+                        _field(
+                          controller: _anthropicCtrl,
+                          label: 'Custom Anthropic Claude Key',
+                          hint: 'sk-ant-...',
+                          icon: Icons.psychology_outlined,
+                          obscure: _obscureKeys,
+                        ),
+                        const SizedBox(height: 8),
+                        _field(
+                          controller: _openaiCtrl,
+                          label: 'Custom OpenAI Key',
+                          hint: 'sk-...',
+                          icon: Icons.bolt_outlined,
+                          obscure: _obscureKeys,
+                        ),
+                        const SizedBox(height: 8),
+                        _field(
+                          controller: _groqCtrl,
+                          label: 'Custom Groq Key',
+                          hint: 'gsk_...',
+                          icon: Icons.flash_on_outlined,
+                          obscure: _obscureKeys,
+                        ),
+                        const SizedBox(height: 8),
+                        _field(
+                          controller: _ghOwnerCtrl,
+                          label: 'GitHub Username / Owner',
+                          hint: 'akashtyagi534-tech',
+                          icon: Icons.account_circle_outlined,
+                        ),
+                        const SizedBox(height: 8),
+                        _field(
+                          controller: _ghClientIdCtrl,
+                          label: 'GitHub OAuth Client ID (Device Flow)',
+                          hint: 'Ov23li...',
+                          icon: Icons.apps_outlined,
+                        ),
+                        const SizedBox(height: 8),
+                        _field(
+                          controller: _ghTokenCtrl,
+                          label: 'Manual GitHub Token Override (Optional)',
+                          hint: 'ghp_... or github_pat_...',
+                          icon: Icons.vpn_key_outlined,
+                          obscure: _obscureKeys,
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: StudioColors.emerald,
+                                side: BorderSide(color: StudioColors.emerald.withOpacity(0.45)),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              onPressed: _verifyingGh ? null : _verifyGithubToken,
+                              icon: _verifyingGh
+                                  ? const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2))
+                                  : const Icon(Icons.verified_user_outlined, size: 15),
+                              label: const Text('Verify GitHub & Fill User', style: TextStyle(fontSize: 11.5)),
+                            ),
+                          ],
+                        ),
+                        if (_ghVerifyStatus != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            _ghVerifyStatus!,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: _ghVerifyStatus!.startsWith('Verified')
+                                  ? StudioColors.emerald
+                                  : StudioColors.warning,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 8),
+                        _field(
+                          controller: _railwayCtrl,
+                          label: 'Railway API Token (Optional)',
+                          hint: 'UUID from railway.com/account/tokens',
+                          icon: Icons.train_outlined,
+                          obscure: _obscureKeys,
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
             Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
               child: SizedBox(
                 width: double.infinity,
                 child: ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: StudioColors.emerald,
                     foregroundColor: const Color(0xFF042F2E),
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                   onPressed: _saving
@@ -403,7 +553,7 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                         },
                   icon: const Icon(Icons.save_rounded),
                   label: const Text(
-                    'Save Vault & Reconnect',
+                    'Save Auth & Settings',
                     style: TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),

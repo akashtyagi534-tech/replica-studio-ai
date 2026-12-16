@@ -22,6 +22,8 @@ class AgentFeedWorkspace extends StatefulWidget {
   final ValueChanged<String>? onViewFile;
   final Future<Map<String, String>> Function(String owner, String repo)? onRefreshGithubBuild;
   final Future<void> Function(String owner, String repo)? onDeployRailway;
+  final VoidCallback? onGoogleSignIn;
+  final VoidCallback? onGitHubConnect;
 
   const AgentFeedWorkspace({
     super.key,
@@ -41,6 +43,8 @@ class AgentFeedWorkspace extends StatefulWidget {
     this.onViewFile,
     this.onRefreshGithubBuild,
     this.onDeployRailway,
+    this.onGoogleSignIn,
+    this.onGitHubConnect,
   });
 
   @override
@@ -211,7 +215,7 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
             .toList();
 
     final hasMissingKeys =
-        widget.vaultSettings.configuredKeyCount == 0 || widget.vaultSettings.githubToken.trim().isEmpty;
+        !widget.vaultSettings.hasAiAccess || !widget.vaultSettings.hasGitHubAccess;
 
     return ValueListenableBuilder<String?>(
       valueListenable: VoiceReadAloudService.instance.speakingItemId,
@@ -312,12 +316,18 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
       'Upgrade calendly.com with SMS reminders & zero bloat',
       'Create a dark-mode habit streak & Pomodoro app',
     ];
+    final hasMissingAuth =
+        !widget.vaultSettings.hasAiAccess || !widget.vaultSettings.hasGitHubAccess;
     return SingleChildScrollView(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!_wizardDismissed) ...[
+          if (hasMissingAuth) ...[
+            _buildOneClickOAuthStartupCard(),
+            const SizedBox(height: 10),
+          ],
+          if (!_wizardDismissed && hasMissingAuth) ...[
             _buildInteractiveTwoQuestionCard(),
             const SizedBox(height: 10),
           ],
@@ -394,10 +404,107 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
     );
   }
 
+  Widget _buildOneClickOAuthStartupCard() {
+    final hasGoogle = widget.vaultSettings.hasGoogleSession;
+    final hasCustomAi = widget.vaultSettings.configuredKeyCount > 0;
+    final hasGitHub = widget.vaultSettings.hasGitHubAccess;
+
+    return GlassCard(
+      padding: const EdgeInsets.all(14),
+      borderColor: StudioColors.cyan.withOpacity(0.45),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.bolt_rounded, size: 18, color: StudioColors.cyan),
+              SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  '1-Click Cloud Setup — No Manual Keys Needed',
+                  style: TextStyle(
+                    color: StudioColors.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Sign in with Google for Zero-Key Gemini AI generation, and connect GitHub in 1 tap for automatic repo creation & APK builds.',
+            style: TextStyle(color: StudioColors.textMuted, fontSize: 12, height: 1.4),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (!hasGoogle && !hasCustomAi)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: const Color(0xFF0F172A),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: widget.onGoogleSignIn ?? widget.onOpenSettings,
+                  icon: const Icon(Icons.login_rounded, size: 17, color: Color(0xFF2563EB)),
+                  label: const Text(
+                    'Sign in with Google',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+                  ),
+                )
+              else
+                Chip(
+                  backgroundColor: StudioColors.emerald.withOpacity(0.14),
+                  side: BorderSide(color: StudioColors.emerald.withOpacity(0.4)),
+                  avatar: const Icon(Icons.check_circle_rounded, size: 15, color: StudioColors.emerald),
+                  label: Text(
+                    hasGoogle
+                        ? 'Google AI (${widget.vaultSettings.googleEmail.isNotEmpty ? widget.vaultSettings.googleEmail : "Signed In"})'
+                        : 'Custom AI Active',
+                    style: const TextStyle(color: StudioColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              if (!hasGitHub)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1F2937),
+                    foregroundColor: Colors.white,
+                    side: BorderSide(color: StudioColors.cyan.withOpacity(0.55)),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: widget.onGitHubConnect ?? widget.onOpenSettings,
+                  icon: const Icon(Icons.hub_rounded, size: 17, color: StudioColors.cyan),
+                  label: const Text(
+                    'Connect GitHub (1-Tap)',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+                  ),
+                )
+              else
+                Chip(
+                  backgroundColor: StudioColors.cyan.withOpacity(0.14),
+                  side: BorderSide(color: StudioColors.cyan.withOpacity(0.4)),
+                  avatar: const Icon(Icons.check_circle_rounded, size: 15, color: StudioColors.cyan),
+                  label: Text(
+                    'GitHub @${widget.vaultSettings.githubOwner.isNotEmpty ? widget.vaultSettings.githubOwner : "connected"}',
+                    style: const TextStyle(color: StudioColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Antigravity-style "ForgePilot AI has 2 questions • 1 of 2" interactive onboarding card.
   Widget _buildInteractiveTwoQuestionCard() {
-    final hasAi = widget.vaultSettings.configuredKeyCount > 0;
-    final hasGh = widget.vaultSettings.githubToken.trim().isNotEmpty;
+    final hasAi = widget.vaultSettings.hasAiAccess;
+    final hasGh = widget.vaultSettings.hasGitHubAccess;
     final hasRailway = widget.vaultSettings.railwayToken.trim().isNotEmpty;
     final target = widget.activeTargetLabel.trim().isNotEmpty
         ? "'${widget.activeTargetLabel.trim()}'"
@@ -436,76 +543,71 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
           const SizedBox(height: 10),
           if (_wizardStep == 1) ...[
             Text(
-              'Scanning $target — ${hasGh ? "GitHub (@${widget.vaultSettings.githubOwner}) connected." : "no active GitHub repository token saved yet."} I can auto-deploy your upgraded clone directly to GitHub & Railway.',
+              'Scanning $target — ${hasGh ? "GitHub (@${widget.vaultSettings.githubOwner}) connected." : "connect GitHub in 1 tap (no manual PAT required) to auto-create repos and build APKs."} I can auto-deploy your upgraded clone directly to GitHub & Railway.',
               style: const TextStyle(color: StudioColors.textMuted, fontSize: 12.5, height: 1.4),
             ),
             const SizedBox(height: 10),
             const Text(
-              'Please provide access or choose an action:',
+              'Choose how to proceed:',
               style: TextStyle(color: StudioColors.textMuted, fontSize: 12),
             ),
             const SizedBox(height: 8),
             _wizardRadioTile(
               selected: _step1Choice == 0,
-              label: '(Recommended) Auto-Connect My GitHub & Run 11-Stage Upgrade',
+              label: '(Recommended) Connect GitHub (1-Tap) & Run 11-Stage Upgrade',
               onTap: () => setState(() => _step1Choice = 0),
             ),
             const SizedBox(height: 6),
             _wizardRadioTile(
               selected: _step1Choice == 1,
-              label: 'Deploy to Railway / Local Zero-Server Build Only',
+              label: 'Local Workspace / Export ZIP Only',
               onTap: () => setState(() => _step1Choice = 1),
             ),
             const SizedBox(height: 10),
-            InkWell(
-              onTap: widget.onQuickPasteKeys ?? widget.onOpenSettings,
-              child: const Text(
-                '[⚙ Quick Setup: Paste GitHub Token / Gemini Key]',
-                style: TextStyle(
-                  color: StudioColors.cyan,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 12.5,
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
             Wrap(
-              spacing: 10,
-              runSpacing: 4,
+              spacing: 8,
+              runSpacing: 6,
               children: [
-                if (widget.onOpenUrl != null) ...[
+                if (!hasGh)
                   InkWell(
-                    onTap: () => widget.onOpenUrl!(RailwayDeployService.githubCreateTokenUrl),
+                    onTap: widget.onGitHubConnect ?? widget.onOpenSettings,
                     child: const Text(
-                      'Create GitHub Token ↗',
-                      style: TextStyle(color: StudioColors.emerald, fontSize: 11.5, fontWeight: FontWeight.w700),
+                      '[⚡ Connect GitHub (1-Tap)]',
+                      style: TextStyle(
+                        color: StudioColors.cyan,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12.5,
+                      ),
                     ),
                   ),
-                  InkWell(
-                    onTap: () => widget.onOpenUrl!(RailwayDeployService.geminiApiKeyUrl),
-                    child: const Text(
-                      'Get Free Gemini Key ↗',
-                      style: TextStyle(color: StudioColors.cyan, fontSize: 11.5, fontWeight: FontWeight.w700),
+                InkWell(
+                  onTap: widget.onQuickPasteKeys ?? widget.onOpenSettings,
+                  child: const Text(
+                    '[⚙ Advanced Vault / Custom Keys]',
+                    style: TextStyle(
+                      color: StudioColors.textMuted,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 11.5,
                     ),
                   ),
-                ],
+                ),
               ],
             ),
           ] else ...[
             Text(
-              'Select AI engine (${hasAi ? "✅ BYOK active" : "free Gemini/DeepSeek recommended"}) & optional Railway Cloud auto-deploy (${hasRailway ? "✅ Railway ready" : "optional"}):',
+              'Select AI engine (${hasAi ? (widget.vaultSettings.hasGoogleSession ? "✅ Google AI Proxy active" : "✅ Custom AI Key active") : "Sign in with Google for Zero-Key AI"}) & optional Railway Cloud deploy (${hasRailway ? "✅ Railway ready" : "optional"}):',
               style: const TextStyle(color: StudioColors.textMuted, fontSize: 12.5, height: 1.4),
             ),
             const SizedBox(height: 10),
             _wizardRadioTile(
               selected: _step2Choice == 0,
-              label: 'Gemini 2.5 Flash / DeepSeek BYOK (${hasAi ? "✅ Active" : "Free Key"})',
+              label: 'Google Sign-In Zero-Key Gemini AI (${hasAi ? "✅ Active" : "1-Tap Sign In"})',
               onTap: () => setState(() => _step2Choice = 0),
             ),
             const SizedBox(height: 6),
             _wizardRadioTile(
               selected: _step2Choice == 1,
-              label: 'Full-Stack BYOK + 1-Click Railway Backend Deploy',
+              label: 'Zero-Key AI + Optional 1-Click Railway Backend Deploy',
               onTap: () => setState(() => _step2Choice = 1),
             ),
             const SizedBox(height: 10),
@@ -513,26 +615,26 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
               spacing: 12,
               runSpacing: 6,
               children: [
-                if (widget.onOpenUrl != null) ...[
+                if (!widget.vaultSettings.hasGoogleSession)
                   InkWell(
-                    onTap: () => widget.onOpenUrl!(RailwayDeployService.deepseekApiKeyUrl),
+                    onTap: widget.onGoogleSignIn ?? widget.onOpenSettings,
                     child: const Text(
-                      'DeepSeek Key ↗',
-                      style: TextStyle(color: StudioColors.cyan, fontSize: 11.5, fontWeight: FontWeight.w700),
+                      'Sign in with Google ↗',
+                      style: TextStyle(color: StudioColors.cyan, fontSize: 11.5, fontWeight: FontWeight.w800),
                     ),
                   ),
+                if (widget.onOpenUrl != null)
                   InkWell(
                     onTap: () => widget.onOpenUrl!(RailwayDeployService.railwayTokensUrl),
                     child: const Text(
-                      'Get Railway Token ↗',
+                      'Railway Token (Optional) ↗',
                       style: TextStyle(color: Color(0xFFC084FC), fontSize: 11.5, fontWeight: FontWeight.w700),
                     ),
                   ),
-                ],
                 InkWell(
-                  onTap: widget.onQuickPasteKeys ?? widget.onOpenSettings,
+                  onTap: widget.onOpenSettings,
                   child: const Text(
-                    'Paste / Open Vault',
+                    'Open Vault Settings',
                     style: TextStyle(color: StudioColors.emerald, fontSize: 11.5, fontWeight: FontWeight.w700),
                   ),
                 ),
@@ -840,17 +942,51 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                 const Divider(color: Colors.white12, height: 14),
                 MarkdownSectionView(markdown: item.markdown),
               ],
-              if (item.actionType == 'open_settings' && widget.onOpenSettings != null) ...[
+              if (item.actionType == 'open_settings' &&
+                  (widget.onGoogleSignIn != null ||
+                      widget.onGitHubConnect != null ||
+                      widget.onOpenSettings != null)) ...[
                 const SizedBox(height: 8),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: StudioColors.bluePrimary,
-                    foregroundColor: Colors.white,
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  onPressed: widget.onQuickPasteKeys ?? widget.onOpenSettings,
-                  icon: const Icon(Icons.settings_rounded, size: 15),
-                  label: const Text('⚙️ Quick Setup / Add Keys', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (!widget.vaultSettings.hasAiAccess && widget.onGoogleSignIn != null)
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF0F172A),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: widget.onGoogleSignIn,
+                        icon: const Icon(Icons.login_rounded, size: 15, color: Color(0xFF2563EB)),
+                        label: const Text('Sign in with Google',
+                            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
+                      ),
+                    if (!widget.vaultSettings.hasGitHubAccess && widget.onGitHubConnect != null)
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: StudioColors.bluePrimary,
+                          foregroundColor: Colors.white,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: widget.onGitHubConnect,
+                        icon: const Icon(Icons.hub_rounded, size: 15),
+                        label: const Text('Connect GitHub (1-Tap)',
+                            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
+                      ),
+                    if (widget.onOpenSettings != null)
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: StudioColors.cyan,
+                          side: BorderSide(color: StudioColors.cyan.withOpacity(0.45)),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: widget.onOpenSettings,
+                        icon: const Icon(Icons.settings_rounded, size: 14),
+                        label: const Text('Vault', style: TextStyle(fontSize: 11.5)),
+                      ),
+                  ],
                 ),
               ],
             ],
@@ -916,7 +1052,10 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
               label: Text('View Code (${item.diffFilePath})', style: const TextStyle(fontSize: 11.5)),
             ),
           ],
-          if (item.actionType == 'open_settings' && widget.onOpenSettings != null) ...[
+          if (item.actionType == 'open_settings' &&
+              (widget.onGoogleSignIn != null ||
+                  widget.onGitHubConnect != null ||
+                  widget.onOpenSettings != null)) ...[
             const SizedBox(height: 10),
             Container(
               width: double.infinity,
@@ -926,25 +1065,62 @@ class _AgentFeedWorkspaceState extends State<AgentFeedWorkspace> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: StudioColors.warning.withOpacity(0.45)),
               ),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.key_rounded, color: StudioColors.warning, size: 18),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'Add Gemini/DeepSeek, GitHub Token, or Railway Token to unlock live AI & 1-click deploys.',
-                      style: TextStyle(color: StudioColors.textPrimary, fontSize: 11.5),
-                    ),
+                  const Row(
+                    children: [
+                      Icon(Icons.bolt_rounded, color: StudioColors.warning, size: 18),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Connect Google Sign-In for Zero-Key AI or GitHub OAuth for 1-Tap Repo Push.',
+                          style: TextStyle(color: StudioColors.textPrimary, fontSize: 11.5),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: StudioColors.bluePrimary,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    ),
-                    onPressed: widget.onQuickPasteKeys ?? widget.onOpenSettings,
-                    child: const Text('⚙️ Add Keys', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      if (!widget.vaultSettings.hasAiAccess && widget.onGoogleSignIn != null)
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: const Color(0xFF0F172A),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          ),
+                          onPressed: widget.onGoogleSignIn,
+                          icon: const Icon(Icons.login_rounded, size: 15, color: Color(0xFF2563EB)),
+                          label: const Text('Sign in with Google',
+                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
+                        ),
+                      if (!widget.vaultSettings.hasGitHubAccess && widget.onGitHubConnect != null)
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: StudioColors.bluePrimary,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          ),
+                          onPressed: widget.onGitHubConnect,
+                          icon: const Icon(Icons.hub_rounded, size: 15),
+                          label: const Text('Connect GitHub (1-Tap)',
+                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5)),
+                        ),
+                      if (widget.onOpenSettings != null)
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: StudioColors.cyan,
+                            side: BorderSide(color: StudioColors.cyan.withOpacity(0.45)),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          ),
+                          onPressed: widget.onOpenSettings,
+                          child: const Text('⚙️ Vault / Custom Keys',
+                              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 11.5)),
+                        ),
+                    ],
                   ),
                 ],
               ),

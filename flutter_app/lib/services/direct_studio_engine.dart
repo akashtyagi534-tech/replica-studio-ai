@@ -288,6 +288,7 @@ EXPOSE 80
       order.insert(0, vault.preferredProvider);
     }
 
+    // 1. Optional Advanced / Custom BYOK Key override (runs when user configured personal keys)
     for (final provider in order) {
       final apiKey = (keys[provider] ?? '').trim();
       if (apiKey.isEmpty) continue;
@@ -338,7 +339,45 @@ EXPOSE 80
           return (provider: provider, model: model, payload: parsed);
         }
       } catch (_) {
-        // Fallback smoothly to next configured BYOK provider or on-device synthesizer
+        // Fallback smoothly to Google proxy or next configured provider
+      }
+    }
+
+    // 2. Zero-Key AI Proxy via Google Sign-In (/api/ai/generate using server GEMINI_API_KEY)
+    final proxyBase = vault.backendUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (vault.hasGoogleSession && proxyBase.isNotEmpty) {
+      try {
+        final normBase = (proxyBase.startsWith('http://') || proxyBase.startsWith('https://'))
+            ? proxyBase
+            : 'https://$proxyBase';
+        final proxyRes = await http
+            .post(
+              Uri.parse('$normBase/api/ai/generate'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ${vault.googleIdToken.trim()}',
+              },
+              body: jsonEncode({
+                'system_prompt': systemPrompt,
+                'user_prompt': userPrompt,
+                'preferred_provider': vault.preferredProvider,
+                'google_id_token': vault.googleIdToken.trim(),
+              }),
+            )
+            .timeout(const Duration(seconds: 50));
+        if (proxyRes.statusCode == 200) {
+          final body = jsonDecode(proxyRes.body) as Map<String, dynamic>;
+          final payload = body['payload'];
+          if (body['ok'] == true && payload is Map<String, dynamic>) {
+            return (
+              provider: 'google_${body['provider'] ?? 'gemini'}',
+              model: (body['model'] ?? 'gemini-2.5-flash').toString(),
+              payload: payload,
+            );
+          }
+        }
+      } catch (_) {
+        // Fallback smoothly if proxy is temporarily unreachable
       }
     }
 

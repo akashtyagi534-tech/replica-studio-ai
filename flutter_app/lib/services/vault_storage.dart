@@ -15,6 +15,12 @@ class VaultStorage {
   static const _kPrivateRepo = 'vault_private_repo';
   static const _kOtaConfigUrl = 'vault_ota_config_url';
   static const _kRailwayToken = 'vault_railway_token';
+  static const _kGoogleIdToken = 'vault_google_id_token';
+  static const _kGoogleEmail = 'vault_google_email';
+  static const _kGoogleName = 'vault_google_name';
+  static const _kGooglePhotoUrl = 'vault_google_photo_url';
+  static const _kGithubOAuthConnected = 'vault_github_oauth_connected';
+  static const _kGithubOAuthClientId = 'vault_github_oauth_client_id';
   static const _kOtaManifest = 'vault_ota_manifest_json';
 
   Future<StudioVaultSettings> loadSettings() async {
@@ -33,6 +39,12 @@ class VaultStorage {
       privateRepo: prefs.getBool(_kPrivateRepo) ?? false,
       otaConfigUrl: prefs.getString(_kOtaConfigUrl) ?? '',
       railwayToken: prefs.getString(_kRailwayToken) ?? '',
+      googleIdToken: prefs.getString(_kGoogleIdToken) ?? '',
+      googleEmail: prefs.getString(_kGoogleEmail) ?? '',
+      googleName: prefs.getString(_kGoogleName) ?? '',
+      googlePhotoUrl: prefs.getString(_kGooglePhotoUrl) ?? '',
+      githubOAuthConnected: prefs.getBool(_kGithubOAuthConnected) ?? false,
+      githubOAuthClientId: prefs.getString(_kGithubOAuthClientId) ?? '',
     );
   }
 
@@ -53,6 +65,12 @@ class VaultStorage {
     await prefs.setBool(_kPrivateRepo, settings.privateRepo);
     await prefs.setString(_kOtaConfigUrl, settings.otaConfigUrl.trim());
     await prefs.setString(_kRailwayToken, settings.railwayToken.trim());
+    await prefs.setString(_kGoogleIdToken, settings.googleIdToken.trim());
+    await prefs.setString(_kGoogleEmail, settings.googleEmail.trim());
+    await prefs.setString(_kGoogleName, settings.googleName.trim());
+    await prefs.setString(_kGooglePhotoUrl, settings.googlePhotoUrl.trim());
+    await prefs.setBool(_kGithubOAuthConnected, settings.githubOAuthConnected);
+    await prefs.setString(_kGithubOAuthClientId, settings.githubOAuthClientId.trim());
   }
 
   Future<void> saveOtaSkills(List<SkillStageSpec> skills, String version) async {

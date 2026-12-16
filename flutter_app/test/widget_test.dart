@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:replicastudio/main.dart';
 import 'package:replicastudio/models/studio_models.dart';
+import 'package:replicastudio/services/oauth_service.dart';
 import 'package:replicastudio/services/ota_updater_service.dart';
 import 'package:replicastudio/services/railway_deploy_service.dart';
 import 'package:replicastudio/services/tts_service.dart';
@@ -12,7 +13,7 @@ import 'package:replicastudio/widgets/glass_widgets.dart';
 
 void main() {
   testWidgets(
-      'ForgePilot AI v5.2 Antigravity UI renders 2-Question Setup Wizard, Telemetry Bar, Wallet & Action Chips',
+      'ForgePilot AI v5.3 Antigravity UI renders 1-Click OAuth Card, 2-Question Setup Wizard, Telemetry Bar & Wallet',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const ForgePilotApp());
@@ -25,11 +26,16 @@ void main() {
     expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
     expect(find.textContaining('Wallet: ₹500'), findsOneWidget);
 
+    // 1-Click Cloud OAuth startup card (Google Sign-In + GitHub 1-Tap)
+    expect(find.text('1-Click Cloud Setup — No Manual Keys Needed'), findsOneWidget);
+    expect(find.text('Sign in with Google'), findsOneWidget);
+    expect(find.text('Connect GitHub (1-Tap)'), findsOneWidget);
+
     // 2-question Antigravity setup wizard (1 of 2 -> 2 of 2) & telemetry bar
     expect(find.text('ForgePilot AI has 2 questions'), findsOneWidget);
     expect(find.text('• 1 of 2'), findsOneWidget);
     expect(find.text('Continue Setup (1 of 2)'), findsOneWidget);
-    expect(find.textContaining('Quick Setup: Paste GitHub Token / Gemini Key'), findsOneWidget);
+    expect(find.text('[⚡ Connect GitHub (1-Tap)]'), findsOneWidget);
     expect(find.text('Ready'), findsOneWidget);
     expect(find.textContaining('tool calls'), findsOneWidget);
     expect(find.text('ForgePilot AI Agent Workspace'), findsOneWidget);
@@ -115,5 +121,39 @@ void main() {
     expect(detected.githubToken, equals('ghp_1234567890abcdefghijklmnop'));
     expect(detected.geminiKey?.startsWith('AIzaSy'), isTrue);
     expect(detected.railwayToken, equals('12345678-1234-1234-1234-1234567890ab'));
+  });
+
+  test('OAuthService parses forgepilot:// deep links & StudioVaultSettings computes Zero-Key Google AI access', () {
+    final googleUri = Uri.parse(
+      'forgepilot://oauth/google?ok=1&id_token=header.payload.sig&email=founder@example.com&name=Founder',
+    );
+    final googleRes = OAuthService.parseDeepLinkUri(googleUri);
+    expect(googleRes, isNotNull);
+    expect(googleRes!.ok, isTrue);
+    expect(googleRes.provider, equals('google'));
+    expect(googleRes.email, equals('founder@example.com'));
+    expect(googleRes.idToken, equals('header.payload.sig'));
+
+    final ghUri = Uri.parse(
+      'forgepilot://oauth/github?ok=1&access_token=gho_testtoken123&login=akashtyagi534-tech',
+    );
+    final ghRes = OAuthService.parseDeepLinkUri(ghUri);
+    expect(ghRes, isNotNull);
+    expect(ghRes!.ok, isTrue);
+    expect(ghRes.provider, equals('github'));
+    expect(ghRes.accessToken, equals('gho_testtoken123'));
+    expect(ghRes.login, equals('akashtyagi534-tech'));
+
+    final vaultGoogleOnly = StudioVaultSettings.defaults().copyWith(
+      googleIdToken: 'header.payload.sig',
+      googleEmail: 'founder@example.com',
+      githubToken: 'gho_testtoken123',
+      githubOwner: 'akashtyagi534-tech',
+      githubOAuthConnected: true,
+    );
+    expect(vaultGoogleOnly.configuredKeyCount, equals(0));
+    expect(vaultGoogleOnly.hasGoogleSession, isTrue);
+    expect(vaultGoogleOnly.hasAiAccess, isTrue);
+    expect(vaultGoogleOnly.hasGitHubAccess, isTrue);
   });
 }

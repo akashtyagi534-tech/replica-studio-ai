@@ -36,7 +36,7 @@ class BackendEngineTestCase(unittest.TestCase):
         data = r.json()
         self.assertEqual(data["status"], "ok")
         self.assertEqual(data["service"], "ForgePilot AI")
-        self.assertEqual(data["version"], "5.2.0")
+        self.assertEqual(data["version"], "5.3.0")
         self.assertEqual(data["loaded_skills"], 11)
 
         m = self.client.get("/api/ota/skills-manifest")
@@ -272,6 +272,54 @@ class BackendEngineTestCase(unittest.TestCase):
         self.assertEqual(chat.status_code, 200)
         self.assertTrue(chat.json()["ok"])
         self.assertEqual(len(chat.json()["updated_files"]), 1)
+
+    def test_oauth_status_proxy_and_callbacks(self) -> None:
+        st = self.client.get("/api/auth/status")
+        self.assertEqual(st.status_code, 200)
+        self.assertTrue(st.json()["ok"])
+
+        # Unauthenticated proxy request without BYOK keys rejects cleanly with 401
+        unauth = self.client.post(
+            "/api/ai/generate",
+            json={"system_prompt": "sys", "user_prompt": "usr"},
+        )
+        self.assertEqual(unauth.status_code, 401)
+
+        # Authenticated via Google ID token + mocked server proxy generation succeeds
+        mock_user = {"email": "dev@example.com", "name": "Dev User", "subject": "sub_123"}
+        mock_gen = {
+            "ok": True,
+            "provider": "gemini",
+            "model": "gemini-2.5-flash",
+            "payload": {"summary": "Generated cleanly"},
+            "attempts": [{"provider": "gemini", "status": "ok"}],
+        }
+        with patch("main.verify_google_id_token", new=AsyncMock(return_value=mock_user)), patch(
+            "main.generate_with_fallback", new=AsyncMock(return_value=mock_gen)
+        ):
+            authed = self.client.post(
+                "/api/ai/generate",
+                headers={"Authorization": "Bearer fake_google_id_token"},
+                json={"system_prompt": "sys", "user_prompt": "usr"},
+            )
+            self.assertEqual(authed.status_code, 200)
+            body = authed.json()
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["provider"], "gemini")
+            self.assertEqual(body["authenticated_email"], "dev@example.com")
+
+        # Mocked GitHub OAuth callback renders forgepilot://oauth/github redirect page
+        gh_res = {
+            "access_token": "gho_oauth_123",
+            "login": "akashtyagi534-tech",
+            "name": "Akash",
+            "avatar_url": "https://example.com/a.png",
+        }
+        with patch("main.exchange_github_code", new=AsyncMock(return_value=gh_res)):
+            cb = self.client.get("/api/auth/github/callback?code=abc123")
+            self.assertEqual(cb.status_code, 200)
+            self.assertIn("forgepilot://oauth/github", cb.text)
+            self.assertIn("gho_oauth_123", cb.text)
 
 
 if __name__ == "__main__":

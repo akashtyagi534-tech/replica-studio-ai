@@ -11,6 +11,12 @@ class StudioVaultSettings {
   final bool privateRepo;
   final String otaConfigUrl;
   final String railwayToken;
+  final String googleIdToken;
+  final String googleEmail;
+  final String googleName;
+  final String googlePhotoUrl;
+  final bool githubOAuthConnected;
+  final String githubOAuthClientId;
 
   const StudioVaultSettings({
     required this.backendUrl,
@@ -25,6 +31,12 @@ class StudioVaultSettings {
     required this.privateRepo,
     required this.otaConfigUrl,
     this.railwayToken = '',
+    this.googleIdToken = '',
+    this.googleEmail = '',
+    this.googleName = '',
+    this.googlePhotoUrl = '',
+    this.githubOAuthConnected = false,
+    this.githubOAuthClientId = '',
   });
 
   factory StudioVaultSettings.defaults() => const StudioVaultSettings(
@@ -40,6 +52,12 @@ class StudioVaultSettings {
         privateRepo: false,
         otaConfigUrl: '',
         railwayToken: '',
+        googleIdToken: '',
+        googleEmail: '',
+        googleName: '',
+        googlePhotoUrl: '',
+        githubOAuthConnected: false,
+        githubOAuthClientId: '',
       );
 
   StudioVaultSettings copyWith({
@@ -55,6 +73,12 @@ class StudioVaultSettings {
     bool? privateRepo,
     String? otaConfigUrl,
     String? railwayToken,
+    String? googleIdToken,
+    String? googleEmail,
+    String? googleName,
+    String? googlePhotoUrl,
+    bool? githubOAuthConnected,
+    String? githubOAuthClientId,
   }) {
     return StudioVaultSettings(
       backendUrl: backendUrl ?? this.backendUrl,
@@ -69,6 +93,12 @@ class StudioVaultSettings {
       privateRepo: privateRepo ?? this.privateRepo,
       otaConfigUrl: otaConfigUrl ?? this.otaConfigUrl,
       railwayToken: railwayToken ?? this.railwayToken,
+      googleIdToken: googleIdToken ?? this.googleIdToken,
+      googleEmail: googleEmail ?? this.googleEmail,
+      googleName: googleName ?? this.googleName,
+      googlePhotoUrl: googlePhotoUrl ?? this.googlePhotoUrl,
+      githubOAuthConnected: githubOAuthConnected ?? this.githubOAuthConnected,
+      githubOAuthClientId: githubOAuthClientId ?? this.githubOAuthClientId,
     );
   }
 
@@ -84,6 +114,9 @@ class StudioVaultSettings {
 
   int get configuredKeyCount => toAiKeysPayload().length;
   bool get hasBackendUrl => backendUrl.trim().isNotEmpty;
+  bool get hasGoogleSession => googleIdToken.trim().isNotEmpty && googleEmail.trim().isNotEmpty;
+  bool get hasGitHubAccess => githubToken.trim().isNotEmpty;
+  bool get hasAiAccess => configuredKeyCount > 0 || hasGoogleSession;
 }
 
 class RemotePublicConfig {
@@ -99,6 +132,8 @@ class RemotePublicConfig {
   final String latestVersion;
   final bool killSwitch;
   final String ownerHandle;
+  final String defaultBackendUrl;
+  final String githubClientId;
 
   const RemotePublicConfig({
     required this.buildPriceInr,
@@ -113,6 +148,8 @@ class RemotePublicConfig {
     required this.latestVersion,
     required this.killSwitch,
     required this.ownerHandle,
+    this.defaultBackendUrl = '',
+    this.githubClientId = '',
   });
 
   factory RemotePublicConfig.defaults() => const RemotePublicConfig(
@@ -124,10 +161,12 @@ class RemotePublicConfig {
         upiPayeeName: 'ForgePilot AI',
         razorpayKeyId: '',
         otaBannerText: '',
-        minSupportedVersion: '5.2.0',
-        latestVersion: '5.2.0',
+        minSupportedVersion: '5.3.0',
+        latestVersion: '5.3.0',
         killSwitch: false,
         ownerHandle: 'akashtyagi534-tech',
+        defaultBackendUrl: '',
+        githubClientId: '',
       );
 
   factory RemotePublicConfig.fromJson(Map<String, dynamic> json) {
@@ -141,10 +180,12 @@ class RemotePublicConfig {
       upiPayeeName: rawPayee.isEmpty || rawPayee == 'Replica Studio AI Pro' ? 'ForgePilot AI' : rawPayee,
       razorpayKeyId: (json['razorpay_key_id'] ?? '').toString(),
       otaBannerText: (json['ota_banner_text'] ?? '').toString(),
-      minSupportedVersion: (json['min_supported_version'] ?? '5.2.0').toString(),
-      latestVersion: (json['latest_version'] ?? '5.2.0').toString(),
+      minSupportedVersion: (json['min_supported_version'] ?? '5.3.0').toString(),
+      latestVersion: (json['latest_version'] ?? '5.3.0').toString(),
       killSwitch: json['kill_switch'] == true,
       ownerHandle: (json['owner_handle'] ?? 'akashtyagi534-tech').toString(),
+      defaultBackendUrl: (json['default_backend_url'] ?? '').toString(),
+      githubClientId: (json['github_client_id'] ?? '').toString(),
     );
   }
 
@@ -161,6 +202,8 @@ class RemotePublicConfig {
         'latest_version': latestVersion,
         'kill_switch': killSwitch,
         'owner_handle': ownerHandle,
+        'default_backend_url': defaultBackendUrl,
+        'github_client_id': githubClientId,
       };
 }
 

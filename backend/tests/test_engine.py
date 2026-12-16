@@ -14,6 +14,12 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 from ai_router import active_providers, resolve_keys  # noqa: E402
+from auth_oauth import (  # noqa: E402
+    build_github_authorize_url,
+    build_google_authorize_url,
+    make_oauth_state,
+    parse_oauth_state,
+)
 from database import StudioDatabase, generate_signed_coupon, parse_signed_coupon  # noqa: E402
 from github_pusher import prepare_files_with_ci, push_project_to_github  # noqa: E402
 from pro_tools import brand_sweep, contrast_audit, listing_lint, parity_audit  # noqa: E402
@@ -302,6 +308,34 @@ class CoreEngineTests(unittest.TestCase):
         state = self.db.list_admin_state()
         self.assertEqual(state["config"]["build_price_inr"], 10)
         self.assertEqual(len(state["utr_requests"]), 1)
+
+    def test_oauth_state_urls_and_user_cache(self) -> None:
+        st = make_oauth_state("forgepilot://oauth/google")
+        self.assertEqual(parse_oauth_state(st, "forgepilot://oauth/fallback"), "forgepilot://oauth/google")
+        # Tampered or open-redirect target rejects safely
+        self.assertEqual(parse_oauth_state("bad.state", "forgepilot://oauth/google"), "forgepilot://oauth/google")
+
+        user = self.db.upsert_oauth_user(
+            provider="google",
+            subject="sub_abc",
+            email="user@gmail.com",
+            name="Test User",
+            token_hash="hash_xyz",
+        )
+        self.assertEqual(user["email"], "user@gmail.com")
+        cached = self.db.get_oauth_user_by_token_hash("google", "hash_xyz")
+        self.assertIsNotNone(cached)
+        assert cached is not None
+        self.assertEqual(cached["subject"], "sub_abc")
+
+        with patch.dict(os.environ, {"GOOGLE_CLIENT_ID": "goog-cid", "GITHUB_CLIENT_ID": "gh-cid"}):
+            g_url = build_google_authorize_url("https://api.example.com/api/auth/google/callback", "forgepilot://oauth/google")
+            self.assertIn("accounts.google.com/o/oauth2/v2/auth", g_url)
+            self.assertIn("goog-cid", g_url)
+
+            gh_url = build_github_authorize_url("https://api.example.com/api/auth/github/callback", "forgepilot://oauth/github")
+            self.assertIn("github.com/login/oauth/authorize", gh_url)
+            self.assertIn("repo+workflow", gh_url)
 
 
 if __name__ == "__main__":

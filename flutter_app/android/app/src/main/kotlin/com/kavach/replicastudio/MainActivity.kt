@@ -30,11 +30,29 @@ class MainActivity : FlutterActivity() {
     }
 
     private var pendingApkResult: MethodChannel.Result? = null
+    private var methodChannel: MethodChannel? = null
+    private var initialDeepLink: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Ensure FLAG_SECURE is permanently disabled so screen recording and screenshots always work.
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val uriStr = intent?.data?.toString()
+        if (!uriStr.isNullOrBlank() && uriStr.startsWith("forgepilot://")) {
+            initialDeepLink = uriStr
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val uriStr = intent.data?.toString()
+        if (!uriStr.isNullOrBlank() && uriStr.startsWith("forgepilot://")) {
+            initialDeepLink = uriStr
+            runOnUiThread {
+                methodChannel?.invokeMethod("onDeepLink", uriStr)
+            }
+        }
     }
 
     override fun onResume() {
@@ -44,9 +62,15 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_PICKER_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_PICKER_CHANNEL)
+        methodChannel = ch
+        ch.setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getInitialDeepLink" -> {
+                        val link = initialDeepLink
+                        initialDeepLink = null
+                        result.success(link)
+                    }
                     "getInstalledApps" -> {
                         Thread {
                             try {

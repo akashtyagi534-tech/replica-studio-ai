@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -10,6 +12,7 @@ import 'models/studio_models.dart';
 import 'services/api_client.dart';
 import 'services/app_picker_service.dart';
 import 'services/direct_studio_engine.dart';
+import 'services/oauth_service.dart';
 import 'services/ota_updater_service.dart';
 import 'services/railway_deploy_service.dart';
 import 'services/tts_service.dart';
@@ -69,12 +72,14 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   final _directEngine = DirectStudioEngine();
   final _walletService = WalletService();
   final _appPickerService = AppPickerService();
+  final _oauth = OAuthService();
   final _otaUpdater = OtaUpdaterService();
   final _railwayDeploy = RailwayDeployService();
   final _targetCtrl = TextEditingController();
   final _repoCtrl = TextEditingController(text: 'pulse-craft-app');
   final _chatCtrl = TextEditingController();
   final SpeechToText _speech = SpeechToText();
+  StreamSubscription<OAuthDeepLinkResult>? _oauthSub;
 
   late TabController _tabController;
   StudioVaultSettings _settings = StudioVaultSettings.defaults();
@@ -92,7 +97,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   );
 
   List<SkillStageSpec> _skills = kDefault11Stages;
-  String _otaVersion = '5.2.0';
+  String _otaVersion = '5.3.0';
   AppReleaseUpdateInfo? _pendingApkUpdate;
   bool _downloadingUpdate = false;
   double _updateDownloadProgress = 0.0;
@@ -131,12 +136,25 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   @override
   void dispose() {
+    _oauthSub?.cancel();
+    _oauth.dispose();
     VoiceReadAloudService.instance.stop();
     _tabController.dispose();
     _targetCtrl.dispose();
     _repoCtrl.dispose();
     _chatCtrl.dispose();
     super.dispose();
+  }
+
+  String get _effectiveBackendUrl {
+    if (_settings.hasBackendUrl) return _settings.backendUrl.trim();
+    return _remoteConfig.defaultBackendUrl.trim();
+  }
+
+  StudioVaultSettings get _effectiveVault {
+    final url = _effectiveBackendUrl;
+    if (_settings.hasBackendUrl || url.isEmpty) return _settings;
+    return _settings.copyWith(backendUrl: url);
   }
 
   Future<void> _bootstrap() async {
@@ -158,10 +176,489 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     } catch (_) {
       // Headless widget tests may not mount full platform channels.
     }
+    try {
+      await _oauth.initializeListener();
+      _oauthSub = _oauth.onOAuthRedirect.listen(_handleOAuthRedirect);
+    } catch (_) {
+      // Headless widget tests may not register native MethodChannels.
+    }
     _loadInstalledAppsQuickStrip();
     await _refreshHealthAndConfig();
-    _syncOtaSkills(_settings.backendUrl, silent: true);
+    _syncOtaSkills(_effectiveBackendUrl, silent: true);
     _checkForApkUpdate(silent: true);
+  }
+
+  Future<void> _handleOAuthRedirect(OAuthDeepLinkResult res) async {
+    if (!mounted) return;
+    if (!res.ok) {
+      _toast(
+        '${res.provider == "google" ? "Google" : "GitHub"} login failed: ${res.error.isNotEmpty ? res.error : "cancelled"}',
+        isError: true,
+      );
+      return;
+    }
+
+    final turnId = DateTime.now().millisecondsSinceEpoch;
+    if (res.provider == 'google') {
+      final next = _settings.copyWith(
+        googleIdToken: res.idToken,
+        googleEmail: res.email,
+        googleName: res.name,
+        googlePhotoUrl: res.picture,
+      );
+      await _vault.saveSettings(next);
+      if (!mounted) return;
+      setState(() {
+        _settings = next;
+        _tabController.animateTo(0);
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: 'oauth_g_$turnId',
+            kind: AgentFeedKind.assistant,
+            title: 'Google Sign-In Connected',
+            provider: 'google_oauth',
+            markdown: '### ✅ Signed in with Google\n'
+                '- **Account:** `${next.googleEmail.isNotEmpty ? next.googleEmail : next.googleName}`\n'
+                '- **AI Mode:** Zero-Key Gemini Cloud Proxy (`/api/ai/generate`) unlocked automatically — no manual API key required!',
+            expanded: true,
+          ),
+        );
+      });
+      _toast('Signed in with Google (${next.googleEmail})!');
+      await _refreshHealthAndConfig();
+      return;
+    }
+
+    if (res.provider == 'github') {
+      var login = res.login.trim();
+      if (login.isEmpty && res.accessToken.isNotEmpty) {
+        final chk = await _railwayDeploy.validateGitHubToken(res.accessToken);
+        if (chk.valid && chk.login.isNotEmpty) login = chk.login;
+      }
+      final next = _settings.copyWith(
+        githubToken: res.accessToken,
+        githubOwner: login.isNotEmpty ? login : _settings.githubOwner,
+        githubOAuthConnected: true,
+      );
+      await _vault.saveSettings(next);
+      if (!mounted) return;
+      setState(() {
+        _settings = next;
+        _tabController.animateTo(0);
+        _appendOrUpdateFeedItem(
+          AgentFeedItem(
+            id: 'oauth_gh_$turnId',
+            kind: AgentFeedKind.assistant,
+            title: 'GitHub 1-Tap Connected (@${next.githubOwner})',
+            provider: 'github_oauth',
+            markdown: '### ✅ GitHub Account Connected via OAuth\n'
+                '- **GitHub User:** `@${next.githubOwner}` (`repo`, `workflow` scopes)\n'
+                '- Tap **📤 Push Full Project to My GitHub** anytime to auto-create repositories and trigger CI APK builds without manual tokens!',
+            expanded: true,
+          ),
+        );
+      });
+      _toast('Connected GitHub as @${next.githubOwner}!');
+      await _refreshHealthAndConfig();
+    }
+  }
+
+  Future<void> _signInWithGoogle() async {
+    final backend = _effectiveBackendUrl;
+    if (backend.isEmpty) {
+      await _showMissingBackendUrlDialog('Google Sign-In');
+      return;
+    }
+    try {
+      final status = await _oauth.fetchBackendAuthStatus(backend);
+      if (!status.reachable) {
+        if (!mounted) return;
+        _toast('Backend proxy offline at $backend. Verify Backend URL in Vault.', isError: true);
+        await _showMissingBackendUrlDialog('Google Sign-In');
+        return;
+      }
+      if (!status.googleOAuthReady) {
+        if (!mounted) return;
+        _toast('Server GOOGLE_CLIENT_ID is not set yet. Check backend .env or Vault custom key.', isError: true);
+        _scaffoldKey.currentState?.openEndDrawer();
+        return;
+      }
+      await _oauth.launchGoogleSignIn(backendUrl: backend);
+      if (mounted) _toast('Continue Google Sign-In in browser...');
+    } catch (e) {
+      if (mounted) _toast('Google Sign-In error: $e', isError: true);
+    }
+  }
+
+  Future<void> _signOutGoogle() async {
+    final next = _settings.copyWith(
+      googleIdToken: '',
+      googleEmail: '',
+      googleName: '',
+      googlePhotoUrl: '',
+    );
+    await _vault.saveSettings(next);
+    if (!mounted) return;
+    setState(() => _settings = next);
+    _toast('Signed out of Google');
+  }
+
+  Future<void> _connectGitHub1Tap() async {
+    final backend = _effectiveBackendUrl;
+    final otaClientId = _settings.githubOAuthClientId.trim().isNotEmpty
+        ? _settings.githubOAuthClientId.trim()
+        : _remoteConfig.githubClientId.trim();
+    try {
+      final status = backend.isNotEmpty
+          ? await _oauth.fetchBackendAuthStatus(backend)
+          : const OAuthBackendStatus(
+              reachable: false,
+              googleOAuthReady: false,
+              githubOAuthReady: false,
+              githubDeviceFlowReady: false,
+              githubClientId: '',
+              serverAiReady: false,
+            );
+
+      if (status.reachable && status.githubOAuthReady) {
+        await _oauth.launchGitHubOAuth(backendUrl: backend);
+        if (mounted) _toast('Authorize GitHub in browser — ForgePilot will auto-connect on return...');
+        return;
+      }
+
+      final resolvedClientId =
+          status.githubClientId.isNotEmpty ? status.githubClientId : otaClientId;
+      if ((status.reachable && status.githubDeviceFlowReady) || resolvedClientId.isNotEmpty) {
+        await _runGitHubDeviceFlowDialog(
+          backendUrl: status.reachable ? backend : '',
+          githubClientId: resolvedClientId,
+        );
+        return;
+      }
+
+      if (!mounted) return;
+      await _showGitHubSetupChooserDialog();
+    } catch (e) {
+      if (mounted) _toast('GitHub connect error: $e', isError: true);
+    }
+  }
+
+  Future<void> _disconnectGitHub() async {
+    final next = _settings.copyWith(
+      githubToken: '',
+      githubOAuthConnected: false,
+    );
+    await _vault.saveSettings(next);
+    if (!mounted) return;
+    setState(() => _settings = next);
+    _toast('GitHub disconnected');
+  }
+
+  Future<void> _showMissingBackendUrlDialog(String featureName) async {
+    final urlCtrl = TextEditingController(text: _effectiveBackendUrl);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: StudioColors.glassSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: StudioColors.borderSlate),
+        ),
+        title: Row(
+          children: [
+            const Icon(Icons.cloud_outlined, color: StudioColors.cyan, size: 20),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Connect Server for $featureName',
+                style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Enter your ForgePilot Railway / Render Backend URL so Google Sign-In can use the server GEMINI_API_KEY proxy (/api/ai/generate) without any manual API keys.',
+              style: TextStyle(color: StudioColors.textMuted, fontSize: 12.5, height: 1.4),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: urlCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Backend Proxy URL',
+                hintText: 'https://your-forgepilot.up.railway.app',
+                isDense: true,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _scaffoldKey.currentState?.openEndDrawer();
+            },
+            child: const Text('Open Vault'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: StudioColors.bluePrimary,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () async {
+              final next = _settings.copyWith(backendUrl: urlCtrl.text.trim());
+              await _vault.saveSettings(next);
+              if (ctx.mounted) Navigator.of(ctx).pop();
+              if (!mounted) return;
+              setState(() => _settings = next);
+              await _refreshHealthAndConfig();
+              if (urlCtrl.text.trim().isNotEmpty) {
+                await _signInWithGoogle();
+              }
+            },
+            child: const Text('Save & Continue'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showGitHubSetupChooserDialog() async {
+    final clientIdCtrl = TextEditingController(
+      text: _settings.githubOAuthClientId.trim().isNotEmpty
+          ? _settings.githubOAuthClientId
+          : _remoteConfig.githubClientId,
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: StudioColors.glassSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: StudioColors.borderSlate),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.hub_rounded, color: StudioColors.cyan, size: 20),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text('Connect GitHub (1-Tap)', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Connect via your ForgePilot Backend URL (OAuth Code Flow) or enter a GitHub OAuth Client ID once for serverless 1-tap Device Login:',
+              style: TextStyle(color: StudioColors.textMuted, fontSize: 12, height: 1.4),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: clientIdCtrl,
+              decoration: const InputDecoration(
+                labelText: 'GitHub OAuth Client ID (for Device Flow)',
+                hintText: 'Ov23li...',
+                isDense: true,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _openQuickKeysDialog();
+            },
+            child: const Text('Advanced / PAT'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: StudioColors.bluePrimary,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () async {
+              final cid = clientIdCtrl.text.trim();
+              if (cid.isEmpty) {
+                Navigator.of(ctx).pop();
+                _scaffoldKey.currentState?.openEndDrawer();
+                return;
+              }
+              final next = _settings.copyWith(githubOAuthClientId: cid);
+              await _vault.saveSettings(next);
+              if (ctx.mounted) Navigator.of(ctx).pop();
+              if (!mounted) return;
+              setState(() => _settings = next);
+              await _runGitHubDeviceFlowDialog(backendUrl: _effectiveBackendUrl, githubClientId: cid);
+            },
+            child: const Text('Start 1-Tap Login'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _runGitHubDeviceFlowDialog({
+    required String backendUrl,
+    required String githubClientId,
+  }) async {
+    final start = await _oauth.startGitHubDeviceFlow(
+      backendUrl: backendUrl,
+      githubClientId: githubClientId,
+    );
+    if (!mounted) return;
+
+    var cancelled = false;
+    var statusText = 'Copy code below, tap Open GitHub & approve once — ForgePilot connects automatically.';
+    Timer? pollTimer;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          pollTimer ??= Timer.periodic(
+            Duration(seconds: start.interval.clamp(4, 15)),
+            (t) async {
+              if (cancelled || !ctx.mounted) {
+                t.cancel();
+                return;
+              }
+              try {
+                final poll = await _oauth.pollGitHubDeviceFlow(
+                  deviceCode: start.deviceCode,
+                  backendUrl: backendUrl,
+                  githubClientId: githubClientId,
+                );
+                if (!ctx.mounted || cancelled) return;
+                if (poll.authorized && poll.accessToken.isNotEmpty) {
+                  t.cancel();
+                  var login = poll.login;
+                  if (login.isEmpty) {
+                    final chk = await _railwayDeploy.validateGitHubToken(poll.accessToken);
+                    if (chk.valid && chk.login.isNotEmpty) login = chk.login;
+                  }
+                  final next = _settings.copyWith(
+                    githubToken: poll.accessToken,
+                    githubOwner: login.isNotEmpty ? login : _settings.githubOwner,
+                    githubOAuthConnected: true,
+                  );
+                  await _vault.saveSettings(next);
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                  if (!mounted) return;
+                  setState(() => _settings = next);
+                  await _handleOAuthRedirect(
+                    OAuthDeepLinkResult(
+                      provider: 'github',
+                      ok: true,
+                      accessToken: poll.accessToken,
+                      login: login,
+                    ),
+                  );
+                } else if (poll.status == 'expired_token' || poll.status == 'access_denied') {
+                  t.cancel();
+                  setDialogState(() => statusText = 'Session ${poll.status}. Close and retry.');
+                }
+              } catch (_) {}
+            },
+          );
+
+          return AlertDialog(
+            backgroundColor: StudioColors.glassSurface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: const BorderSide(color: StudioColors.borderSlate),
+            ),
+            title: const Row(
+              children: [
+                Icon(Icons.hub_rounded, color: StudioColors.cyan, size: 20),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text('Authorize GitHub (1-Tap)', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800)),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(statusText, style: const TextStyle(color: StudioColors.textMuted, fontSize: 12, height: 1.4)),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: StudioColors.navyBg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: StudioColors.cyan.withOpacity(0.55)),
+                  ),
+                  child: SelectableText(
+                    start.userCode,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: StudioColors.cyan,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 3,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: start.userCode));
+                        _toast('Code ${start.userCode} copied!');
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 15),
+                      label: const Text('Copy Code'),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: StudioColors.bluePrimary,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: start.userCode));
+                        _openExternalUrl(start.verificationUri);
+                      },
+                      icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                      label: const Text('Open GitHub'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                    SizedBox(width: 8),
+                    Text('Waiting for approval...', style: TextStyle(color: StudioColors.textMuted, fontSize: 11.5)),
+                  ],
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  cancelled = true;
+                  pollTimer?.cancel();
+                  Navigator.of(ctx).pop();
+                },
+                child: const Text('Cancel'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    pollTimer?.cancel();
   }
 
   Future<void> _loadInstalledAppsQuickStrip() async {
@@ -181,18 +678,28 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   Future<void> _refreshHealthAndConfig() async {
     BackendHealthStatus h;
-    if (_settings.hasBackendUrl) {
-      h = await _api.checkHealth(_settings.backendUrl);
+    final backend = _effectiveBackendUrl;
+    if (backend.isNotEmpty) {
+      h = await _api.checkHealth(backend);
     } else {
-      h = BackendHealthStatus.offline('Direct AI Ready');
+      h = BackendHealthStatus.offline(
+        _settings.hasGoogleSession ? 'Google AI Ready' : 'Direct AI Ready',
+      );
     }
     try {
       final sync = await _walletService.syncPublicConfig(
-        backendUrl: _settings.backendUrl,
+        backendUrl: backend,
         otaConfigUrl: _settings.otaConfigUrl,
       );
       if (!mounted) return;
+      var updatedSettings = _settings;
+      if (!updatedSettings.hasBackendUrl && sync.config.defaultBackendUrl.trim().isNotEmpty) {
+        updatedSettings = updatedSettings.copyWith(backendUrl: sync.config.defaultBackendUrl.trim());
+        await _vault.saveSettings(updatedSettings);
+      }
+      if (!mounted) return;
       setState(() {
+        _settings = updatedSettings;
         _health = h;
         _remoteConfig = sync.config;
         _wallet = sync.wallet;
@@ -206,7 +713,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   Future<void> _syncOtaSkills(String backendUrl, {bool silent = false}) async {
     try {
       final res = await _otaUpdater.syncLiveSkillsAndConfig(
-        backendUrl: backendUrl,
+        backendUrl: backendUrl.trim().isNotEmpty ? backendUrl : _effectiveBackendUrl,
         customOtaUrl: _settings.otaConfigUrl,
         vaultStorage: _vault,
         walletService: _walletService,
@@ -215,7 +722,16 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         if (!silent) _toast('Could not reach OTA manifest right now.', isError: true);
         return;
       }
+      var nextSettings = _settings;
+      if (res.config != null &&
+          !nextSettings.hasBackendUrl &&
+          res.config!.defaultBackendUrl.trim().isNotEmpty) {
+        nextSettings = nextSettings.copyWith(backendUrl: res.config!.defaultBackendUrl.trim());
+        await _vault.saveSettings(nextSettings);
+      }
+      if (!mounted) return;
       setState(() {
+        _settings = nextSettings;
         _skills = res.skills;
         _otaVersion = res.version;
         if (res.config != null) _remoteConfig = res.config!;
@@ -411,7 +927,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         walletService: _walletService,
         initialWallet: _wallet,
         config: _remoteConfig,
-        backendUrl: _settings.backendUrl,
+        backendUrl: _effectiveBackendUrl,
         onWalletUpdated: (updated) {
           if (mounted) setState(() => _wallet = updated);
         },
@@ -427,7 +943,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       builder: (_) => AdminPanelSheet(
         walletService: _walletService,
         initialConfig: _remoteConfig,
-        backendUrl: _settings.backendUrl,
+        backendUrl: _effectiveBackendUrl,
         onConfigOrWalletChanged: (cfg, updatedWallet) {
           if (mounted) {
             setState(() {
@@ -519,11 +1035,13 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
     try {
       var finalProvider = 'on_device_synthesizer';
-      if (_health.online && _settings.hasBackendUrl) {
-        setState(() => _agentStatusLabel = 'Executing 11 stages via Railway Server...');
+      final effectiveVault = _effectiveVault;
+      final backend = _effectiveBackendUrl;
+      if (_health.online && backend.isNotEmpty) {
+        setState(() => _agentStatusLabel = 'Executing 11 stages via Backend Server...');
         final res = await _api.runFullPipeline(
-          backendUrl: _settings.backendUrl,
-          vault: _settings,
+          backendUrl: backend,
+          vault: effectiveVault,
           projectId: _projectId,
           targetUrl: parsed.targetUrl,
           appIdea: parsed.appIdea,
@@ -564,7 +1082,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       } else {
         final directRes = await _directEngine.runAllStagesDirect(
           skills: _skills,
-          vault: _settings,
+          vault: effectiveVault,
           targetUrl: parsed.targetUrl,
           appIdea: parsed.appIdea,
           repoName: _repoCtrl.text.trim(),
@@ -625,18 +1143,26 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
       final fileListMd = _files.take(12).map((f) => '- `${f.path}`').join('\n');
       final extraFilesNote = _files.length > 12 ? '\n- ...and ${_files.length - 12} more files' : '';
-      final missingAi = _settings.configuredKeyCount == 0 || !usedRealAi;
-      final missingGh = _settings.githubToken.trim().isEmpty;
+      final hasAiAccess = _settings.hasAiAccess;
+      final missingAi = !hasAiAccess;
+      final missingGh = !_settings.hasGitHubAccess;
 
       final setupLines = <String>[
-        if (missingAi)
-          '- ⚠️ **AI Key Missing / Offline Fallback Used:** Ran via `$finalProvider` template synthesizer. Add a free **Gemini** or **DeepSeek** key in Vault for custom LLM code generation.',
+        if (_settings.hasGoogleSession && usedRealAi)
+          '- ✅ **Google AI Proxy Active:** Generated via `$finalProvider` for `${_settings.googleEmail}` (Zero manual AI keys needed).'
+        else if (_settings.hasGoogleSession)
+          '- ✅ **Signed in with Google (`${_settings.googleEmail}`):** Zero-Key `/api/ai/generate` session active${backend.isEmpty ? " (set Backend Proxy URL in Vault to route live server Gemini calls)" : ""}.'
+        else if (missingAi)
+          '- 💡 **Connect Zero-Key AI:** Tap **Sign in with Google** (or add an optional Custom Key in Vault) for live LLM generation instead of `$finalProvider`.'
+        else if (usedRealAi)
+          '- ✅ **Custom AI Ready:** `$finalProvider` active.',
         if (missingGh)
-          '- ⚠️ **GitHub Token Missing:** Add a GitHub Personal Access Token (`repo`, `workflow`) to enable 1-tap repo push & automatic APK build.',
+          '- 💡 **GitHub Not Connected:** Tap **Connect GitHub (1-Tap)** when pushing to auto-create repositories & trigger CI APK builds.'
+        else
+          '- ✅ **GitHub Connected (@${_settings.githubOwner}):** Ready for 1-tap repo push & automatic APK builds.',
       ];
-      if (setupLines.isEmpty) {
-        setupLines.add('- ✅ **All Keys Ready:** Real AI (`$finalProvider`) + GitHub Token configured. Ready to push & compile APK.');
-      }
+
+      final needsQuickAuthAction = !hasAiAccess || missingGh;
 
       final reportMd = StringBuffer()
         ..writeln('### 📋 Execution Changelog — `${_repoCtrl.text.trim()}`')
@@ -674,15 +1200,15 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             provider: finalProvider,
             markdown: reportMd.toString(),
             expanded: true,
-            actionType: (missingAi || missingGh) ? 'open_settings' : 'none',
+            actionType: needsQuickAuthAction ? 'open_settings' : 'none',
           ),
         );
-        if (missingAi || missingGh) {
+        if (needsQuickAuthAction) {
           _appendOrUpdateFeedItem(
             AgentFeedItem(
               id: 'cred_wizard_$runTag',
               kind: AgentFeedKind.assistant,
-              title: 'Quick Credentials Setup',
+              title: 'Quick 1-Click Cloud Setup',
               actionType: 'credential_wizard',
               expanded: true,
             ),
@@ -840,11 +1366,14 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       String provider;
       int durationMs;
 
-      if (_health.online && _settings.hasBackendUrl) {
+      final effectiveVault = _effectiveVault;
+      final backend = _effectiveBackendUrl;
+
+      if (_health.online && backend.isNotEmpty) {
         final res = await _api.sendAgentChat(
-          backendUrl: _settings.backendUrl,
+          backendUrl: backend,
           message: msg,
-          vault: _settings,
+          vault: effectiveVault,
           projectId: _projectId,
           files: _files,
         );
@@ -867,7 +1396,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       } else {
         final res = await _directEngine.runFollowUpAgentChat(
           message: msg,
-          vault: _settings,
+          vault: effectiveVault,
           currentFiles: _files,
         );
         reply = res.reply;
@@ -891,9 +1420,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         }
       }
 
-      final missingAi = provider == 'on_device_synthesizer' ||
-          provider == 'local_pro_engine' ||
-          _settings.configuredKeyCount == 0;
+      final noAiAccess = !_settings.hasAiAccess;
       if (provider != 'on_device_synthesizer' && provider != 'local_pro_engine') {
         _usedRealAiInCurrentProject = true;
       }
@@ -903,11 +1430,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         ..writeln('')
         ..writeln('**Changes Applied (${actions.length}):**')
         ..writeln(actions.isEmpty ? '- No files modified' : actions.map((a) => '- `$a`').join('\n'));
-      if (missingAi) {
+      if (noAiAccess) {
         detailedReply
           ..writeln('')
           ..writeln(
-              '> ⚠️ Running in template fallback (`$provider`). Add a **Gemini** or **DeepSeek** key in Vault for full AI code edits.');
+              '> 💡 Running in offline template mode (`$provider`). Tap **Sign in with Google** (Zero-Key AI) or add an optional Custom Key in Vault for live LLM edits.');
       }
 
       final replyId = 'chat_a_$turnId';
@@ -938,7 +1465,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
             provider: provider,
             markdown: detailedReply.toString(),
             expanded: true,
-            actionType: missingAi ? 'open_settings' : 'none',
+            actionType: noAiAccess ? 'open_settings' : 'none',
             diffFilePath: primaryDiffPath,
           ),
         );
@@ -1042,10 +1569,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         _previewReloadToken++;
       }
     });
-    if (_projectId != null && _health.online && _settings.hasBackendUrl) {
+    final backend = _effectiveBackendUrl;
+    if (_projectId != null && _health.online && backend.isNotEmpty) {
       try {
         await _api.saveFiles(
-          backendUrl: _settings.backendUrl,
+          backendUrl: backend,
           projectId: _projectId!,
           files: _files,
         );
@@ -1063,10 +1591,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       _toast('Build an app first so there are project files to push.', isError: true);
       return;
     }
-    if (_settings.githubToken.trim().isEmpty) {
-      _toast('Add your GitHub Personal Access Token in Settings (⚙️) first.', isError: true);
-      _scaffoldKey.currentState?.openEndDrawer();
-      return;
+    if (!_settings.hasGitHubAccess) {
+      await _connectGitHub1Tap();
+      if (!_settings.hasGitHubAccess || !mounted) {
+        return;
+      }
     }
     if (!_remoteConfig.sandboxFreeMode && _usedRealAiInCurrentProject && !_wallet.canBuild) {
       _toast(
@@ -1080,10 +1609,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     setState(() => _pushingGitHub = true);
     try {
       final repoName = _repoCtrl.text.trim().isEmpty ? 'forgepilot-app' : _repoCtrl.text.trim();
+      final backend = _effectiveBackendUrl;
       Map<String, dynamic> res;
-      if (_health.online && _settings.hasBackendUrl) {
+      if (_health.online && backend.isNotEmpty) {
         res = await _api.pushProjectToGitHub(
-          backendUrl: _settings.backendUrl,
+          backendUrl: backend,
           githubToken: _settings.githubToken,
           githubOwner: _settings.githubOwner,
           repoName: repoName,
@@ -1104,7 +1634,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
       // Smart Wallet Guard: Charge ONLY after successful Real-AI GitHub Push (and ₹0 in Sandbox Free Mode / Template builds)
       final prevBalance = _wallet.balanceInr;
       final updatedWallet = await _walletService.chargeForBuild(
-        backendUrl: _settings.backendUrl,
+        backendUrl: _effectiveBackendUrl,
         usedRealAi: _usedRealAiInCurrentProject,
       );
       final deductedInr = (prevBalance - updatedWallet.balanceInr).clamp(0, prevBalance);
@@ -1247,10 +1777,11 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
     try {
       Uint8List bytes;
       final repo = _repoCtrl.text.trim().isEmpty ? 'forgepilot-project' : _repoCtrl.text.trim();
-      if (_health.online && _settings.hasBackendUrl) {
+      final backend = _effectiveBackendUrl;
+      if (_health.online && backend.isNotEmpty) {
         try {
           bytes = await _api.exportZipBytes(
-            backendUrl: _settings.backendUrl,
+            backendUrl: backend,
             repoName: repo,
             projectId: _projectId,
             files: _files,
@@ -1318,6 +1849,10 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         otaVersion: _otaVersion,
         onSyncOta: _syncOtaSkills,
         onCheckAppUpdate: () => _checkForApkUpdate(),
+        onGoogleSignIn: _signInWithGoogle,
+        onGoogleSignOut: _signOutGoogle,
+        onGitHubConnect: _connectGitHub1Tap,
+        onGitHubDisconnect: _disconnectGitHub,
         onOpenAdminPanel: _openAdminPanel,
         onSave: (updated) async {
           await _vault.saveSettings(updated);
@@ -1396,6 +1931,8 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
                           token: _settings.githubToken,
                         ),
                         onDeployRailway: _deployBackendToRailway,
+                        onGoogleSignIn: _signInWithGoogle,
+                        onGitHubConnect: _connectGitHub1Tap,
                       ),
                       CodeTreeEditorWorkspace(
                         files: _files,
@@ -1536,13 +2073,15 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   }
 
   Widget _buildTopHeader() {
-    final hasAi = _settings.configuredKeyCount > 0;
-    final hasGh = _settings.githubToken.trim().isNotEmpty;
+    final hasAi = _settings.hasAiAccess;
+    final hasGh = _settings.hasGitHubAccess;
     final statusText = _health.online
-        ? 'Railway Connected'
+        ? (_settings.hasGoogleSession && hasGh
+            ? 'Google AI + GitHub Ready'
+            : (_settings.hasGoogleSession ? 'Google AI Proxy Live' : 'Backend Connected'))
         : (hasAi && hasGh
-            ? 'Direct AI + GitHub Ready'
-            : (hasAi ? 'Direct AI Ready' : 'Direct Studio'));
+            ? (_settings.hasGoogleSession ? 'Google AI + GitHub Ready' : 'Direct AI + GitHub Ready')
+            : (hasAi ? (_settings.hasGoogleSession ? 'Google AI Signed In' : 'Direct AI Ready') : 'Direct Studio'));
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
@@ -1655,7 +2194,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
           IconButton(
             tooltip: 'Sync Latest Skills & OTA',
             visualDensity: VisualDensity.compact,
-            onPressed: () => _syncOtaSkills(_settings.backendUrl),
+            onPressed: () => _syncOtaSkills(_effectiveBackendUrl),
             icon: const Icon(Icons.sync_rounded, color: StudioColors.emerald, size: 19),
           ),
           IconButton(
@@ -1674,8 +2213,13 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         ? 'Gemini 2.5 Flash / DeepSeek'
         : (_settings.geminiKey.isNotEmpty
             ? 'Gemini 2.5 Flash'
-            : (_settings.deepseekKey.isNotEmpty ? 'DeepSeek V3' : 'On-Device + BYOK Ready'));
+            : (_settings.deepseekKey.isNotEmpty
+                ? 'DeepSeek V3'
+                : (_settings.hasGoogleSession ? 'Google Gemini Proxy' : 'Sign In / Direct Studio')));
     final appsLabel = _loadingApps ? 'Scanning apps...' : '${_installedApps.length} apps';
+    final identityLabel = _settings.hasGoogleSession && _settings.googleEmail.isNotEmpty
+        ? '${_settings.googleEmail} • @${_settings.githubOwner}'
+        : '@${_settings.githubOwner}';
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -1686,7 +2230,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
         ),
       ),
       child: Text(
-        '$appsLabel  •  ⚡ 11/11 Stages  •  v$_otaVersion  •  $modelText  •  @${_settings.githubOwner}',
+        '$appsLabel  •  ⚡ 11/11 Stages  •  v$_otaVersion  •  $modelText  •  $identityLabel',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(color: StudioColors.textMuted, fontSize: 10.5),
