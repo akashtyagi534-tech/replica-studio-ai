@@ -268,7 +268,7 @@ class _VaultSettingsDrawerState extends State<VaultSettingsDrawer> {
                         value: 'auto',
                         child: Text('Auto Fallback (Gemini → DeepSeek → Claude)', overflow: TextOverflow.ellipsis),
                       ),
-                      DropdownMenuItem(value: 'gemini', child: Text('Gemini 2.5 Flash / Pro first')),
+                      DropdownMenuItem(value: 'gemini', child: Text('Gemini 3.8 Flash / 3.5 Lite first')),
                       DropdownMenuItem(value: 'deepseek', child: Text('DeepSeek Chat first')),
                       DropdownMenuItem(value: 'anthropic', child: Text('Anthropic Claude first')),
                       DropdownMenuItem(value: 'openai', child: Text('OpenAI GPT-4o first')),

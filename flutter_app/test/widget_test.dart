@@ -431,4 +431,77 @@ class ChessMasterApp extends StatelessWidget {
     expect(statusRes['apk_name'], equals('app-arm64-v8a-release.apk'));
     expect(statusRes['apk_url'], contains('app-arm64-v8a-release.apk'));
   });
+
+  test('DirectStudioEngine uses gemini-3.8-flash / gemini-3.5-flash-lite and auto-discovers models on HTTP 404',
+      () async {
+    expect(
+      DirectStudioEngine.defaultGeminiModels,
+      equals(['gemini-3.8-flash', 'gemini-3.5-flash-lite']),
+    );
+
+    final calledUrls = <String>[];
+    final mockClient = MockClient((req) async {
+      calledUrls.add('${req.method} ${req.url.path}?${req.url.query}');
+      if (req.url.path.contains('gemini-3.8-flash') || req.url.path.contains('gemini-3.5-flash-lite')) {
+        return http.Response('{"error":{"code":404,"message":"model deprecated"}}', 404);
+      }
+      if (req.url.path == '/v1beta/models') {
+        return http.Response(
+          jsonEncode({
+            'models': [
+              {
+                'name': 'models/text-embedding-004',
+                'supportedGenerationMethods': ['embedContent'],
+              },
+              {
+                'name': 'models/gemini-4.0-flash',
+                'supportedGenerationMethods': ['generateContent'],
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path.contains('gemini-4.0-flash:streamGenerateContent')) {
+        final chunk1 = jsonEncode({
+          'candidates': [
+            {
+              'content': {
+                'parts': [
+                  {'text': 'Reasoning step 1\n', 'thought': true},
+                ],
+              },
+            }
+          ],
+        });
+        final chunk2 = jsonEncode({
+          'candidates': [
+            {
+              'content': {
+                'parts': [
+                  {'text': '<<<SUMMARY>>>Built via discovery<<<END_SUMMARY>>>'},
+                ],
+              },
+            }
+          ],
+        });
+        return http.Response('data: $chunk1\n\ndata: $chunk2\n\n', 200);
+      }
+      return http.Response('Unexpected: ${req.url}', 500);
+    });
+
+    final engine = DirectStudioEngine();
+    final res = await engine.streamGeminiDirect(
+      apiKey: 'AIzaTestKey123',
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      client: mockClient,
+    );
+    expect(res.model, equals('gemini-4.0-flash'));
+    expect(res.thought, contains('Reasoning step 1'));
+    expect(res.text, contains('Built via discovery'));
+    expect(calledUrls.any((u) => u.contains('gemini-3.8-flash')), isTrue);
+    expect(calledUrls.any((u) => u.contains('gemini-3.5-flash-lite')), isTrue);
+    expect(calledUrls.any((u) => u.contains('/v1beta/models?key=AIzaTestKey123')), isTrue);
+  });
 }

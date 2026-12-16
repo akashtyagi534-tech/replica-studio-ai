@@ -69,9 +69,12 @@ def extract_json_payload(raw_text: str) -> Optional[Dict[str, Any]]:
 async def _call_gemini(
     client: httpx.AsyncClient, api_key: str, system_prompt: str, user_prompt: str
 ) -> Tuple[str, str]:
-    models = ["gemini-2.5-flash", "gemini-2.5-pro"]
+    models = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
+    tried: set[str] = set()
     last_err = "unknown"
-    for model in models:
+
+    async def _try_model(model: str) -> Optional[Tuple[str, str]]:
+        nonlocal last_err
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent?key={api_key}"
@@ -81,7 +84,7 @@ async def _call_gemini(
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {
                 "temperature": 0.35,
-                "maxOutputTokens": 8192,
+                "maxOutputTokens": 16384,
                 "responseMimeType": "application/json",
             },
         }
@@ -91,10 +94,37 @@ async def _call_gemini(
             candidates = data.get("candidates") or []
             if candidates:
                 parts = (candidates[0].get("content") or {}).get("parts") or []
-                text = "".join(p.get("text", "") for p in parts)
+                text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
                 if text.strip():
                     return text, model
         last_err = f"{model} HTTP {resp.status_code}: {resp.text[:220]}"
+        return None
+
+    for model in models:
+        tried.add(model)
+        result = await _try_model(model)
+        if result:
+            return result
+
+    # Auto-discover active models via /v1beta/models if static names return 404
+    try:
+        mresp = await client.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}")
+        if mresp.status_code == 200:
+            discovered = []
+            for item in (mresp.json().get("models") or []):
+                name = str(item.get("name", "")).removeprefix("models/").strip()
+                methods = item.get("supportedGenerationMethods") or []
+                if name and "generateContent" in methods and "gemini" in name and "embedding" not in name and name not in tried:
+                    discovered.append(name)
+            discovered.sort(key=lambda m: (0 if "3.8" in m else (1 if "3.5" in m else (2 if "flash" in m else 3)), m))
+            for model in discovered[:4]:
+                tried.add(model)
+                result = await _try_model(model)
+                if result:
+                    return result
+    except Exception as exc:
+        last_err = f"{last_err}; discovery: {exc}"
+
     raise RuntimeError(last_err)
 
 

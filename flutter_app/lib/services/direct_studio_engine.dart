@@ -5,6 +5,10 @@ import '../models/studio_models.dart';
 
 class DirectStudioEngine {
   static const _ghApi = 'https://api.github.com';
+  static const List<String> defaultGeminiModels = [
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+  ];
 
   static const String _autoFlutterWorkflow = r'''name: Build Android APK
 
@@ -582,7 +586,7 @@ flutter:
       final offlineThought =
           'No Gemini/DeepSeek API key saved in Vault.\n'
           'Generating an offline clean-room Flutter starter for $brandName ($targetName). '
-          'Add your Gemini API Key (AIzaSy...) in ⚙ Keys & Tokens to unlock live Gemini 2.5 code synthesis.';
+          'Add your Gemini API Key (AIzaSy...) in ⚙ Keys & Tokens to unlock live Gemini 3.8 code synthesis.';
       onThinkingDelta(offlineThought, true);
       final files = ensureRequiredFlutterProjectFiles(
         const [],
@@ -856,7 +860,7 @@ flutter:
           if (body['ok'] == true && payload is Map<String, dynamic>) {
             return (
               provider: 'google_${body['provider'] ?? 'gemini'}',
-              model: (body['model'] ?? 'gemini-2.5-flash').toString(),
+              model: (body['model'] ?? defaultGeminiModels.first).toString(),
               text: jsonEncode(payload),
               thought: '',
             );
@@ -871,20 +875,101 @@ flutter:
     throw Exception(failures.isEmpty ? 'No configured AI key succeeded' : failures.join(' | '));
   }
 
-  /// Streams `streamGenerateContent?alt=sse` from Gemini API (2.5-flash / 2.5-pro / 2.0-flash)
-  /// capturing live `thought: true` reasoning parts AND generated code parts simultaneously.
+  /// Auto-discovers currently active `generateContent` Gemini models via
+  /// `GET /v1beta/models?key=...` so deprecated model names never block generation.
+  static Future<List<String>> discoverGeminiModels({
+    required String apiKey,
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=${Uri.encodeQueryComponent(apiKey.trim())}',
+      );
+      final res = await httpClient.get(uri).timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return const [];
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final rawModels = (decoded['models'] as List?) ?? const [];
+      final candidates = <String>[];
+      for (final item in rawModels.whereType<Map<String, dynamic>>()) {
+        final rawName = (item['name'] ?? '').toString().replaceFirst(RegExp(r'^models/'), '').trim();
+        final lower = rawName.toLowerCase();
+        final methods = ((item['supportedGenerationMethods'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList();
+        if (rawName.isEmpty ||
+            !methods.contains('generateContent') ||
+            !lower.contains('gemini') ||
+            lower.contains('embedding') ||
+            lower.contains('imagen') ||
+            lower.contains('veo') ||
+            lower.contains('tts') ||
+            lower.contains('aqa')) {
+          continue;
+        }
+        candidates.add(rawName);
+      }
+
+      int rank(String name) {
+        final n = name.toLowerCase();
+        if (n.contains('3.8') && n.contains('flash')) return 0;
+        if (n.contains('3.5') && n.contains('flash')) return 1;
+        if (n.contains('gemini-3') && n.contains('flash')) return 2;
+        if (n.contains('flash') && !n.contains('thinking-exp')) return 3;
+        if (n.contains('gemini-3')) return 4;
+        if (n.contains('pro')) return 5;
+        return 6;
+      }
+
+      candidates.sort((a, b) {
+        final r = rank(a).compareTo(rank(b));
+        return r != 0 ? r : b.compareTo(a);
+      });
+      return candidates;
+    } catch (_) {
+      return const [];
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
+  }
+
+  /// Streams `streamGenerateContent?alt=sse` from Gemini API (`gemini-3.8-flash`, `gemini-3.5-flash-lite`,
+  /// plus auto-discovered active models via `/v1beta/models?key=...` if any returns 404).
+  Future<({String text, String thought, String model})> streamGeminiDirect({
+    required String apiKey,
+    required String systemPrompt,
+    required String userPrompt,
+    void Function(String accumulatedThought)? onThoughtChunk,
+    void Function(String accumulatedText)? onRawTextProgress,
+    http.Client? client,
+  }) =>
+      _streamOrCallGeminiDirect(
+        apiKey: apiKey,
+        systemPrompt: systemPrompt,
+        userPrompt: userPrompt,
+        onThoughtChunk: onThoughtChunk,
+        onRawTextProgress: onRawTextProgress,
+        client: client,
+      );
+
   Future<({String text, String thought, String model})> _streamOrCallGeminiDirect({
     required String apiKey,
     required String systemPrompt,
     required String userPrompt,
     void Function(String accumulatedThought)? onThoughtChunk,
     void Function(String accumulatedText)? onRawTextProgress,
+    http.Client? client,
   }) async {
     final errors = <String>[];
-    for (final model in ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']) {
-      final supportsThinking = model.startsWith('gemini-2.5');
+    final tried = <String>{};
+    var sawNotFound = false;
+
+    Future<({String text, String thought, String model})?> tryModel(String model) async {
+      final supportsThinking = model.startsWith('gemini-3') || model.startsWith('gemini-2.5');
       for (final tryThinking in (supportsThinking ? [true, false] : [false])) {
-        final client = http.Client();
+        final httpClient = client ?? http.Client();
         try {
           final uri = Uri.parse(
             'https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse',
@@ -900,15 +985,18 @@ flutter:
               ),
             );
 
-          final streamed = await client.send(req).timeout(const Duration(seconds: 45));
+          final streamed = await httpClient.send(req).timeout(const Duration(seconds: 45));
           if (streamed.statusCode != 200) {
             final errBody = await streamed.stream.bytesToString();
             errors.add('$model HTTP ${streamed.statusCode}: ${_shortError(errBody)}');
-            if (streamed.statusCode == 400 && tryThinking) {
-              continue; // Retry same model cleanly without thinkingConfig
-            }
             if (streamed.statusCode == 400 && errBody.contains('API_KEY_INVALID')) {
               throw Exception('Gemini API Key rejected (HTTP 400: API_KEY_INVALID)');
+            }
+            if (streamed.statusCode == 404) {
+              sawNotFound = true;
+            }
+            if (streamed.statusCode == 400 && tryThinking) {
+              continue; // Retry same model cleanly without thinkingConfig
             }
             break;
           }
@@ -952,10 +1040,30 @@ flutter:
           errors.add('$model: $e');
           break;
         } finally {
-          client.close();
+          if (client == null) {
+            httpClient.close();
+          }
         }
       }
+      return null;
     }
+
+    for (final model in defaultGeminiModels) {
+      tried.add(model);
+      final hit = await tryModel(model);
+      if (hit != null) return hit;
+    }
+
+    // Automatic model discovery fallback if primary models returned 404 or failed
+    if (sawNotFound || errors.isNotEmpty) {
+      final discovered = await discoverGeminiModels(apiKey: apiKey, client: client);
+      for (final model in discovered.where((m) => !tried.contains(m)).take(4)) {
+        tried.add(model);
+        final hit = await tryModel(model);
+        if (hit != null) return hit;
+      }
+    }
+
     throw Exception(errors.isEmpty ? 'Gemini request failed' : errors.join(' ; '));
   }
 

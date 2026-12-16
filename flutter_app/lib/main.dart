@@ -99,7 +99,7 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
   );
 
   List<SkillStageSpec> _skills = kDefault11Stages;
-  String _otaVersion = '5.4.0';
+  String _otaVersion = '5.4.1';
   AppReleaseUpdateInfo? _pendingApkUpdate;
   bool _downloadingUpdate = false;
   double _updateDownloadProgress = 0.0;
@@ -2533,9 +2533,9 @@ class _StudioWorkspaceScreenState extends State<StudioWorkspaceScreen>
 
   Widget _buildTelemetryStrip() {
     final modelText = _settings.geminiKey.isNotEmpty && _settings.deepseekKey.isNotEmpty
-        ? 'Gemini 2.5 Flash / DeepSeek'
+        ? 'Gemini 3.8 Flash / DeepSeek'
         : (_settings.geminiKey.isNotEmpty
-            ? 'Gemini 2.5 Flash'
+            ? 'Gemini 3.8 Flash'
             : (_settings.deepseekKey.isNotEmpty
                 ? 'DeepSeek V3'
                 : 'Direct Manual / BYOK Ready'));

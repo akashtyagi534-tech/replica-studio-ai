@@ -1,7 +1,7 @@
 name: replicastudio
 description: ForgePilot AI — Zero-Key Google/GitHub OAuth 11-Stage Autonomous App Factory
 publish_to: "none"
-version: 5.4.0+10
+version: 5.4.1+11
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
